@@ -8,6 +8,7 @@ import { CatalogPickerDialog } from "@frontend/components/organisms/CatalogPicke
 import { ContainerActions } from "@frontend/components/organisms/ContainerActions";
 import { ContainerEditorDialog } from "@frontend/components/organisms/ContainerEditorDialog";
 import { DetailPanel } from "@frontend/components/organisms/DetailPanel";
+import { CenteredDialog } from "@frontend/components/molecules/CenteredDialog";
 import { ShareDialog } from "@frontend/components/organisms/ShareDialog";
 import { WorkspaceShell } from "@frontend/components/organisms/WorkspaceShell";
 import {
@@ -21,6 +22,8 @@ import {
 } from "@frontend/components/organisms/MoveItemDialog";
 import { ItemTable } from "@frontend/components/organisms/ItemTable";
 import { repository } from "@backend/db";
+import { resolveContainerId } from "@backend/lib/container-ref";
+import { containerPath, sheetPath } from "@backend/lib/paths";
 import { CAMPAIGN_NAME } from "@backend/db/seed-data";
 import { listDatabases } from "@backend/domain/database";
 import {
@@ -78,34 +81,72 @@ export default async function WorkspacePage({
   const principal = await currentPrincipal();
   if (!principal) redirect("/signin");
 
-  const { containerId } = await params;
+  const { containerId: ref } = await params;
   const sp = await searchParams;
   const query = sp.q ?? "";
   const repo = repository();
 
-  const containers = await repo.listContainers(principal);
+  // The URL names a container by a readable ref (`packmule-honky-6f3a91c2`),
+  // or by the bare id older links carry — see `backend/lib/paths.ts`.
+  const containerId = await resolveContainerId(repo, principal, ref);
 
   // A container that exists but is not theirs, and one that does not exist at
   // all, are answered separately — but neither answer says what is inside.
-  let container;
-  try {
-    container = await repo.getContainer(principal, containerId);
-  } catch (error) {
-    if (error instanceof PermissionError) {
-      return <Forbidden message={error.message} containers={containers} />;
-    }
-    throw error;
-  }
-  if (!container) {
+  // The two reads are independent, so they run together.
+  const [containers, lookup] = await Promise.all([
+    repo.listContainers(principal),
+    (containerId ? repo.getContainer(principal, containerId) : Promise.resolve(null)).then(
+      (found) => ({ found, denied: null }),
+      (error: unknown) => {
+        if (error instanceof PermissionError) return { found: null, denied: error };
+        throw error;
+      },
+    ),
+  ]);
+  // One answer for "sealed" and "no such container". Addresses are names now,
+  // so different wording would let a player confirm a hidden container's name
+  // by typing it into the address bar.
+  if (lookup.denied) {
     return <Forbidden message="No such container." containers={containers} />;
   }
+  const container = lookup.found;
+  if (!container || !containerId) {
+    return <Forbidden message="No such container." containers={containers} />;
+  }
+
+  // Old id links and renamed containers were already redirected to the
+  // current address by this route's layout (container-layout.tsx).
+  /** This screen's own address; every link below is built on it. */
+  const here = containerPath(container);
+
+  // Everything below depends only on the container being readable, so it is
+  // fetched in one round of parallel reads rather than one after another.
+  const containerDialogOpen =
+    sp.dialog === "new-container" || sp.dialog === "edit-container";
+  const shareOpen = sp.dialog === "share";
+  const isGm = principal.role === "gm";
+  const [allItems, comments, databases, members, party] = await Promise.all([
+    repo.listItems(principal, containerId),
+    repo.listComments(principal, containerId),
+    // The Databases section of the sidebar. Derived from the types on objects
+    // this principal can reach, so it is a per-viewer list by construction —
+    // see `backend/domain/database.ts`.
+    listDatabases(repo, principal),
+    // Only the GM gets an owner picker, so only the GM needs the roster for
+    // the container dialogs. Share needs it for everyone, because the whole
+    // point of that dialog is the per-member answer. Fetched only when one of
+    // them is actually open.
+    shareOpen || (containerDialogOpen && isGm)
+      ? repo.listMembers(principal)
+      : Promise.resolve([]),
+    // Party members' characters, for the sidebar's read-only Party list.
+    repo.listPartyCharacters(principal),
+  ]);
 
   const sort: Sort = {
     column: SortColumn.safeParse(sp.sort).data ?? DEFAULT_SORT.column,
     direction: SortDirection.safeParse(sp.dir).data ?? DEFAULT_SORT.direction,
   };
-
-  const allItems = await repo.listItems(principal, containerId);
 
   const selectedTags = (sp.tags ?? "")
     .split(",")
@@ -139,16 +180,15 @@ export default async function WorkspacePage({
     if (sp.sort) params.set("sort", sp.sort);
     if (sp.dir) params.set("dir", sp.dir);
     const qs = params.toString();
-    return `/c/${containerId}${qs ? `?${qs}` : ""}`;
+    return `${here}${qs ? `?${qs}` : ""}`;
   };
 
   const selected = sp.item
     ? (allItems.find((i) => i.id === sp.item) ?? null)
     : null;
-  const comments = await repo.listComments(principal, containerId);
   const editable = canWrite(principal, container);
 
-  const closeHref = `/c/${containerId}${
+  const closeHref = `${here}${
     sp.item ? `?item=${sp.item}` : query ? `?q=${encodeURIComponent(query)}` : ""
   }`;
 
@@ -168,7 +208,7 @@ export default async function WorkspacePage({
     if (sp.dir) p.set("dir", sp.dir);
     if (!railCollapsed) p.set("rail", "0");
     const qs = p.toString();
-    return `/c/${containerId}${qs ? `?${qs}` : ""}`;
+    return `${here}${qs ? `?${qs}` : ""}`;
   })();
 
   // Destinations: every container the principal can READ, annotated with
@@ -182,43 +222,24 @@ export default async function WorkspacePage({
     }));
 
   const drawerOpen = sp.nav === "1";
-  const isGm = principal.role === "gm";
   // From scratch is GM-only; players take from the catalogue (`canCreateItem`).
   const canCreate = editable && canCreateItem(principal);
-
-  // The Databases section of the sidebar. Derived from the types on objects
-  // this principal can reach, so it is a per-viewer list by construction —
-  // see `backend/domain/database.ts`.
-  const databases = await listDatabases(repo, principal);
 
   // The Sidebar renders this only for someone who may create something — but
   // the action checks the principal again server-side, because a link is not a
   // permission.
-  const newContainerHref = `/c/${containerId}?dialog=new-container`;
+  const newContainerHref = `${here}?dialog=new-container`;
 
   // The kinds this principal may bring into existence, and whether they may
   // reshape one that already exists. Computed here, in server code, and passed
   // down: the dialog is a client component and the rules are not.
   const allowedTypes = creatableContainerTypes(principal);
   const canRetireThis = canRetireContainer(principal, container);
-  // Only fetched when the dialog is actually open: the owner picker is the one
-  // place the roster is needed, and a GM opening a container list should not
-  // cost a members query every time.
-  // Needed by BOTH container dialogs now that owner is editable, and still only
-  // fetched when one of them is actually open.
-  const containerDialogOpen =
-    sp.dialog === "new-container" || sp.dialog === "edit-container";
-  // Only the GM gets an owner picker, so only the GM needs the roster there.
-  // Share needs it for everyone, because the whole point of that dialog is the
-  // per-member answer — so it is fetched when either is open.
-  const shareOpen = sp.dialog === "share";
-  const members =
-    shareOpen || (containerDialogOpen && isGm) ? await repo.listMembers(principal) : [];
 
   // Somewhere to land after retiring, since the current container will be gone.
   const retireFallbackHref = (() => {
     const other = containers.find((c) => c.id !== containerId);
-    return other ? `/c/${other.id}` : undefined;
+    return other ? containerPath(other) : undefined;
   })();
 
   /**
@@ -229,41 +250,23 @@ export default async function WorkspacePage({
    * scroll independently, and nesting it would put the item detail inside the
    * scroll container of the table it is describing.
    */
-  const detailPanel = selected ? (
-    <>
-      <aside
-        aria-label="Item detail"
-        className="hidden w-[var(--detail-w)] shrink-0 flex-col overflow-y-auto border-l border-border bg-surface lg:flex"
-      >
-        <DetailPanel
-          item={selected}
-          container={container}
-          comments={comments}
-          canEdit={editable}
-          query={query}
-        />
-      </aside>
-
-      <div className="fixed inset-0 z-20 lg:hidden">
-        <Link
-          href={`/c/${containerId}${query ? `?q=${encodeURIComponent(query)}` : ""}`}
-          aria-label="Close item detail"
-          className="absolute inset-0 bg-black/60"
-        />
-        <aside
-          aria-label="Item detail"
-          className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-surface"
-        >
-          <DetailPanel
-            item={selected}
-            container={container}
-            comments={comments}
-            canEdit={editable}
-            query={query}
-          />
-        </aside>
-      </div>
-    </>
+  // The item detail, as a card in the middle of the screen at every width.
+  // A pinned column beside the table squeezed both in TaleSpire's side panel.
+  // Hidden while another dialog (edit, move) is open over it — one card at a
+  // time; closing that one comes back here.
+  const detailPanel = selected && !sp.dialog ? (
+    <CenteredDialog
+      label="Item detail"
+      closeHref={`${here}${query ? `?q=${encodeURIComponent(query)}` : ""}`}
+    >
+      <DetailPanel
+        item={selected}
+        container={container}
+        comments={comments}
+        canEdit={editable}
+        query={query}
+      />
+    </CenteredDialog>
   ) : null;
 
   return (
@@ -278,17 +281,17 @@ export default async function WorkspacePage({
         campaignName={principal.campaignName ?? CAMPAIGN_NAME}
         selectedId={containerId}
         newContainerHref={newContainerHref}
-        newDatabaseHref={canCreate ? `/c/${containerId}?dialog=add` : undefined}
-        searchAction={`/c/${containerId}`}
+        newDatabaseHref={canCreate ? `${here}?dialog=add` : undefined}
+        searchAction={`${here}`}
         query={query}
         placeholder={`Search ${container.name}…`}
         navOpen={drawerOpen}
-        drawerHref={`/c/${containerId}?nav=1`}
+        drawerHref={`${here}?nav=1`}
         railCollapsed={railCollapsed}
         railHref={railHref}
         closeHref={closeHref}
         quickAccess={{
-          href: `/c/${containerId}`,
+          href: `${here}`,
           label: container.name,
           kind: "container",
         }}
@@ -300,6 +303,7 @@ export default async function WorkspacePage({
           />
         }
         aside={detailPanel}
+        party={party}
       >
           <div className="shrink-0 border-b border-border bg-bg px-3 pt-3 md:px-4 md:pt-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -323,7 +327,7 @@ export default async function WorkspacePage({
                     sheet belongs beside the container's own name. */}
                 {container.type === "character" ? (
                   <ButtonLink
-                    href={`/character/${containerId}`}
+                    href={sheetPath(container)}
                     size="sm"
                     icon="users"
                   >
@@ -337,7 +341,7 @@ export default async function WorkspacePage({
                     fallback rather than the default. */}
                 {editable ? (
                   <ButtonLink
-                    href={`/c/${containerId}?dialog=catalog`}
+                    href={`${here}?dialog=catalog`}
                     size="sm"
                     icon="table"
                   >
@@ -347,7 +351,7 @@ export default async function WorkspacePage({
 
                 {canCreate ? (
                   <ButtonLink
-                    href={`/c/${containerId}?dialog=add`}
+                    href={`${here}?dialog=add`}
                     variant="primary"
                     size="sm"
                     icon="plus"
@@ -397,8 +401,8 @@ export default async function WorkspacePage({
                     <Link
                       href={
                         selectedTags.length > 0
-                          ? `/c/${containerId}?tags=${encodeURIComponent(selectedTags.join(","))}`
-                          : `/c/${containerId}`
+                          ? `${here}?tags=${encodeURIComponent(selectedTags.join(","))}`
+                          : `${here}`
                       }
                       className="text-muted hover:text-text"
                     >
@@ -414,7 +418,7 @@ export default async function WorkspacePage({
                       {items.length} of {allItems.length}
                     </span>
                     <Link
-                      href={`/c/${containerId}`}
+                      href={`${here}`}
                       className="font-medium text-primary underline-offset-4 hover:underline"
                     >
                       Clear
@@ -427,15 +431,14 @@ export default async function WorkspacePage({
             )}
           </div>
 
-          {/* `xl` and up (Design.md Step F): the table gains a max-width and
-              centres rather than stretching its columns across whatever is
-              left over once the three panes are all pinned — an item name
-              does not get more readable by getting wider. */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto xl:items-center">
-            <div className="w-full xl:max-w-5xl">
+          {/* Full width. It used to centre at a max width on wide screens,
+              which left a wide empty strip beside the table; the columns that
+              had nothing to show (Notes) now drop out instead. */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="w-full">
               <ItemTable
                 items={items}
-                containerId={containerId}
+                basePath={here}
                 sort={sort}
                 selectedId={selected?.id}
                 canEdit={editable}
@@ -491,7 +494,7 @@ export default async function WorkspacePage({
         <ShareDialog
           container={container}
           members={members}
-          closeHref={`/c/${containerId}`}
+          closeHref={`${here}`}
           canManage={isGm}
         />
       ) : null}
@@ -499,7 +502,7 @@ export default async function WorkspacePage({
       {sp.dialog === "new-container" && allowedTypes.length > 0 ? (
         <ContainerEditorDialog
           members={members}
-          closeHref={`/c/${containerId}`}
+          closeHref={`${here}`}
           allowedTypes={allowedTypes}
           canReshape={isGm}
           selfId={principal.userId}
@@ -514,7 +517,7 @@ export default async function WorkspacePage({
         <ContainerEditorDialog
           members={members}
           container={container}
-          closeHref={`/c/${containerId}`}
+          closeHref={`${here}`}
           retireFallbackHref={canRetireThis ? retireFallbackHref : undefined}
           allowedTypes={allowedTypes}
           canReshape={isGm}
@@ -553,7 +556,7 @@ function Forbidden({
         {message} Its contents were never sent to your device.
       </p>
       {fallback ? (
-        <ButtonLink href={`/c/${fallback.id}`} className="mt-5">
+        <ButtonLink href={containerPath(fallback)} className="mt-5">
           Back to {fallback.name}
         </ButtonLink>
       ) : null}

@@ -7,12 +7,13 @@ import {
   createCatalogItemAction,
   updateCatalogItemAction,
 } from "@backend/actions/catalog";
-import type { CatalogItemView } from "@backend/domain/view";
+import { type CatalogItemView, formatWeight } from "@backend/domain/view";
 import { Button } from "@frontend/components/atoms/Button";
 import { Chip, TagChip } from "@frontend/components/atoms/Chip";
 import { TextAreaField, TextField } from "@frontend/components/atoms/Field";
 import { StatChips, StatFields } from "@frontend/components/molecules/StatFields";
 import { Icon } from "@frontend/components/atoms/Icon";
+import { submitKeepingInput } from "@frontend/components/molecules/submitKeepingInput";
 
 /**
  * The GM's half of the catalogue — SCOPE.md S3.
@@ -37,6 +38,20 @@ export function CatalogManager({
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  // Name, tags, types and type fields (Effect, Damage…) — what someone
+  // remembers about an item is rarely its exact name.
+  const needle = query.trim().toLowerCase();
+  const shown =
+    needle === ""
+      ? entries
+      : entries.filter((entry) =>
+          [entry.name, ...entry.tags, ...entry.types, ...Object.values(entry.stats)]
+            .join(" ")
+            .toLowerCase()
+            .includes(needle),
+        );
 
   return (
     <div className="mt-6 flex flex-col gap-2">
@@ -49,6 +64,51 @@ export function CatalogManager({
         ) : null}
       </div>
 
+      {/* At the top, not under the list: with a few dozen entries the button
+          sat a long scroll away from where the GM starts. */}
+      {canEdit ? (
+        adding ? (
+          <EntryForm onDone={() => setAdding(false)} onError={setError} />
+        ) : (
+          <Button
+            icon="plus"
+            variant="primary"
+            className="self-start"
+            onClick={() => setAdding(true)}
+          >
+            Define something
+          </Button>
+        )
+      ) : null}
+
+      {entries.length > 0 ? (
+        <div className="relative">
+          <label htmlFor="catalog-search" className="sr-only">
+            Search the catalogue
+          </label>
+          <Icon
+            name="search"
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+          />
+          <input
+            id="catalog-search"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${entries.length} entries — name, tag, effect…`}
+            autoComplete="off"
+            className="h-10 w-full rounded-md border border-border bg-surface pl-8 pr-3 text-base text-text placeholder:text-faint"
+          />
+        </div>
+      ) : null}
+
+      {entries.length > 0 && shown.length === 0 ? (
+        <p className="rounded-md border border-border bg-surface p-4 text-base text-muted">
+          Nothing in the catalogue matches “{query.trim()}”.
+        </p>
+      ) : null}
+
       {entries.length === 0 ? (
         <p className="rounded-md border border-border bg-surface p-4 text-base text-muted">
           Nothing defined yet.{" "}
@@ -58,7 +118,7 @@ export function CatalogManager({
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
-          {entries.map((entry) =>
+          {shown.map((entry) =>
             editing === entry.id ? (
               <li key={entry.id}>
                 <EntryForm
@@ -76,7 +136,7 @@ export function CatalogManager({
                   <p className="truncate text-base text-text">{entry.name}</p>
                   <p className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-faint">
                     <span className="font-mono tabular-nums">
-                      {entry.weight.toFixed(1)} kg
+                      {formatWeight(entry.weight)} kg
                     </span>
                     {entry.value ? (
                       <>
@@ -118,20 +178,6 @@ export function CatalogManager({
         </ul>
       )}
 
-      {canEdit ? (
-        adding ? (
-          <EntryForm onDone={() => setAdding(false)} onError={setError} />
-        ) : (
-          <Button
-            icon="plus"
-            variant="primary"
-            className="self-start"
-            onClick={() => setAdding(true)}
-          >
-            Define something
-          </Button>
-        )
-      ) : null}
     </div>
   );
 }
@@ -182,7 +228,7 @@ function EntryForm({
 
   return (
     <form
-      action={submit}
+      onSubmit={submitKeepingInput(submit)}
       className="flex flex-col gap-3 rounded-md border border-primary bg-surface p-4"
     >
       {entry ? <input type="hidden" name="id" value={entry.id} /> : null}
@@ -219,7 +265,7 @@ function EntryForm({
           label="Weight"
           type="number"
           min={0}
-          step={0.5}
+          step="any"
           numeric
           defaultValue={entry?.weight ?? 0}
           error={fieldErrors.weight}

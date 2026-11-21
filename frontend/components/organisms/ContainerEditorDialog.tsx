@@ -14,6 +14,7 @@ import { Modal } from "@frontend/components/molecules/Modal";
 import { RetireContainerButton } from "@frontend/components/organisms/RetireContainerButton";
 import type { ContainerType } from "@backend/domain/types";
 import type { ContainerView, Principal } from "@backend/domain/view";
+import { submitKeepingInput } from "@frontend/components/molecules/submitKeepingInput";
 
 /**
  * Create or edit a container — SCOPE.md §3.
@@ -52,7 +53,7 @@ function kindChangeWarning(from: ContainerType, to: ContainerType): string {
 }
 
 const TYPES: { value: ContainerType; label: string; hint: string }[] = [
-  { value: "character", label: "Pack", hint: "One player's own. Only they and the GM may change it." },
+  { value: "character", label: "Character", hint: "One player's character and what they carry. Only they and the GM may change it." },
   { value: "party", label: "Shared", hint: "Everyone at the table can read and edit it." },
   { value: "world", label: "World", hint: "Yours until you reveal it. Players never edit it." },
 ];
@@ -143,14 +144,11 @@ export function ContainerEditorDialog({
         return;
       }
 
-      if (editing) {
-        router.push(closeHref);
-      } else {
-        // Straight into the thing just made — an empty container is exactly
-        // where you want to be, because the next step is putting something in
-        // it.
-        router.push(`/c/${result.data!.containerId}`);
-      }
+      // To the container's address as the server now has it: a rename changes
+      // it (the old one would answer "No such container"), and a new container
+      // lands straight in itself — the next step is putting something in it.
+      const ref = result.data?.ref;
+      router.push(ref ? `/c/${ref}` : closeHref);
       // Push only — see ItemEditorDialog. The action revalidates, so the
       // push fetches fresh; a refresh fired straight after raced it, and could
       // land on the old `?dialog=` URL and stall or reopen the dialog.
@@ -188,7 +186,7 @@ export function ContainerEditorDialog({
         </>
       }
     >
-      <form action={onSubmit} id="container-form">
+      <form onSubmit={submitKeepingInput(onSubmit)} id="container-form">
         {editing ? <input type="hidden" name="id" value={container.id} /> : null}
 
         <div className="flex flex-col gap-4 p-4">
@@ -205,6 +203,7 @@ export function ContainerEditorDialog({
           <TextField
             id="name"
             name="name"
+            autoComplete="off"
             label="Name"
             required
             autoFocus

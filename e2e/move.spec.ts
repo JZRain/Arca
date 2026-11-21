@@ -122,6 +122,9 @@ test.describe("the move", () => {
       .getByRole("navigation", { name: "Containers" })
       .first()
       .getByRole("link");
+    // The workspace streams in behind a loading skeleton; read the sidebar
+    // once it has actually arrived rather than whatever is on screen first.
+    await expect(worldLink.first()).toBeVisible();
     const count = await worldLink.count();
     let sealedPath: string | null = null;
     for (let i = 0; i < count; i++) {
@@ -213,6 +216,18 @@ test.describe("the session", () => {
    * while leaving the cookie in place looks identical from the button and is
    * wrong in the way that matters on a shared machine.
    */
+  test("a page load renews the session cookie, so active players stay signed in", async ({
+    browser,
+  }) => {
+    const player = await signInAs(browser, "Kova");
+    const response = await player.goto(new URL(player.url()).pathname);
+    const renewed = (await response?.headersArray())?.some(
+      (h) => h.name.toLowerCase() === "set-cookie" && h.value.startsWith("arca_user="),
+    );
+    expect(renewed).toBe(true);
+    await player.context().close();
+  });
+
   test("signing out ends the session", async ({ browser }) => {
     const player = await signInAs(browser, "Kova");
     const containerPath = new URL(player.url()).pathname;
@@ -310,8 +325,10 @@ test.describe("creating an account", () => {
 
     // Signed in and landed, without a second trip through the sign-in form.
     await page.waitForURL(/\/c\//);
-    await expect(page.getByText(email)).toBeVisible();
-    await expect(page.getByText(/· Player/)).toBeVisible();
+    // The badge shows the name and role, with the address on hover.
+    const badge = page.locator(`[title="Sera · ${email}"]`);
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText("Sera · Player");
 
     // A player, so the GM's roster screen is not theirs.
     await expect(page.locator('a[href="/members"]')).toHaveCount(0);

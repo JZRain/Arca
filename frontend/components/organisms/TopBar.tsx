@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Icon } from "@frontend/components/atoms/Icon";
+import { Logo } from "@frontend/components/atoms/Logo";
 import { IconButton } from "@frontend/components/atoms/IconButton";
 import { ThemeToggle } from "@frontend/components/atoms/ThemeToggle";
 import { UserBadge } from "@frontend/components/atoms/Status";
@@ -52,7 +53,7 @@ export function TopBar({
       ) : null}
 
       <Link href="/" className="flex shrink-0 items-center gap-2 text-primary">
-        <Icon name="chest" size={18} />
+        <Logo size={22} />
         <span className="font-serif text-lg font-bold tracking-wide">Arca</span>
       </Link>
 
@@ -87,7 +88,7 @@ export function TopBar({
           The search is width-capped from `md` up, so without this the account
           controls trailed straight after it and stopped mid-screen, leaving the
           right of the bar empty. */}
-      <div className="ml-auto flex shrink-0 items-center gap-3">
+      <div className="ml-auto flex min-w-0 items-center gap-3">
         {/* The only client component in the bar. It subscribes to the campaign
           channel and reports what it actually knows, rather than the hardcoded
           "Synced" that stood in before the channel existed. */}

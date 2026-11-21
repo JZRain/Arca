@@ -12,6 +12,7 @@ import {
   creatableContainerTypes,
   writeDeniedReason,
 } from "@backend/lib/permissions";
+import { containerPath, sheetPath } from "@backend/lib/paths";
 
 /**
  * The sidebar — Wireframe.png, left column.
@@ -21,7 +22,7 @@ import {
  * a database is a kind; the same longsword is in exactly one place and in as
  * many kinds as it is, and at a table people reach for the place first.
  *
- * Containers keep their My Packs / Party / World sub-headings. The wireframe
+ * Containers keep their My Characters / Party / World sub-headings. The wireframe
  * draws two placeholder rows and rules nothing out, and the grouping is not
  * cosmetic — it is the same distinction the permission rules key off, so
  * flattening it would hide the one thing about the list that is load-bearing.
@@ -34,7 +35,7 @@ import {
  * that, so it is a drawer, rendered by the workspace.
  */
 const GROUPS: { type: ContainerType; heading: string }[] = [
-  { type: "character", heading: "My Packs" },
+  { type: "character", heading: "My Characters" },
   { type: "party", heading: "Party" },
   { type: "world", heading: "World" },
 ];
@@ -46,6 +47,7 @@ export function Sidebar({
   selectedId,
   /** Slug of the open database, when the current screen is one. */
   selectedDatabase,
+  party = [],
   /** Containers the principal may not READ at all, shown as locked rows so the
    *  list does not silently change shape between GM and player. */
   lockedContainers = [],
@@ -80,6 +82,8 @@ export function Sidebar({
   principal: Principal;
   selectedId?: string;
   selectedDatabase?: string;
+  /** Party members' characters: their sheets, read-only (`canViewSheet`). */
+  party?: { id: string; name: string; ref: string }[];
   lockedContainers?: ContainerView[];
   newContainerHref?: string;
   newDatabaseHref?: string;
@@ -115,7 +119,7 @@ export function Sidebar({
           {containers.map((container) => (
             <Link
               key={container.id}
-              href={`/c/${container.id}`}
+              href={containerPath(container)}
               aria-current={container.id === selectedId ? "page" : undefined}
               title={container.name}
               className={`grid h-9 w-9 shrink-0 place-items-center rounded-md ${
@@ -239,9 +243,9 @@ export function Sidebar({
           const lockedInGroup = lockedContainers.filter((c) => c.type === type);
           if (inGroup.length === 0 && lockedInGroup.length === 0) return null;
 
-          // "My Packs" is only "mine" for a player. A GM sees everyone's.
+          // "My Characters" is only "mine" for a player. A GM sees everyone's.
           const label =
-            type === "character" && principal.role === "gm" ? "Packs" : heading;
+            type === "character" && principal.role === "gm" ? "Characters" : heading;
 
           return (
             <div key={type} className="pt-3 first:pt-1">
@@ -288,7 +292,49 @@ export function Sidebar({
         ) : null}
       </Section>
 
-      <Section title="Databases">
+      {!compact && party.length > 0 ? (
+        // Other characters at the table, by their sheets — read-only, and
+        // their packs stay theirs. The GM decides who is in a party from a
+        // shared container's Share dialog.
+        <Section title="Party" hint="Their sheets, read-only">
+          <ul className="flex flex-col gap-1">
+            {party.map((member) => {
+              const selected = member.id === selectedId;
+              return (
+                <li key={member.id}>
+                  <Link
+                    href={sheetPath(member)}
+                    aria-current={selected ? "page" : undefined}
+                    className={[
+                      "flex items-center gap-2 rounded-md px-2 text-base",
+                      "h-11 panel:h-9",
+                      selected
+                        ? "border-l-2 border-primary bg-surface2 font-medium text-text"
+                        : "text-text hover:bg-surface2",
+                    ].join(" ")}
+                  >
+                    <Icon
+                      name="users"
+                      size={15}
+                      className={`shrink-0 ${selected ? "text-primary" : "text-muted"}`}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                    <Icon name="eye" size={13} className="shrink-0 text-faint" />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      ) : null}
+
+      {/* "What are these?" was the first question about this section: each is
+          every item of one type (Weapon, Gear…) across every container you can
+          see, listed once with where it is kept. */}
+      <Section
+        title="Databases"
+        hint="Every item of one type, across all your containers"
+      >
         {databases.length === 0 ? (
           <p className="px-2 py-1 text-sm text-faint">
             Nothing typed yet. Give an item a type and its database appears
@@ -350,16 +396,22 @@ export function Sidebar({
 
 function Section({
   title,
+  hint,
   children,
 }: {
   title: string;
+  /** One line under the heading, for a section whose purpose is not obvious. */
+  hint?: string;
   children: React.ReactNode;
 }) {
   return (
     <div className="px-3 pt-5">
-      <h3 className="mb-2 px-2 font-serif text-sm font-bold uppercase tracking-wider text-muted">
+      <h3
+        className={`${hint ? "" : "mb-2 "}px-2 font-serif text-sm font-bold uppercase tracking-wider text-muted`}
+      >
         {title}
       </h3>
+      {hint ? <p className="mb-2 px-2 text-xs text-faint">{hint}</p> : null}
       {children}
     </div>
   );

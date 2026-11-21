@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { Chip } from "@frontend/components/atoms/Chip";
@@ -14,6 +15,9 @@ import {
   creatableContainerTypes,
 } from "@backend/lib/permissions";
 import { currentPrincipal } from "@backend/lib/session";
+import { containerPath } from "@backend/lib/paths";
+
+export const metadata: Metadata = { title: "Catalogue" };
 
 /**
  * The catalogue — SCOPE.md S3.
@@ -54,11 +58,11 @@ export default async function CatalogPage({
     campaignName: principal.campaignName ?? CAMPAIGN_NAME,
     newContainerHref:
       writable && creatableContainerTypes(principal).length > 0
-        ? `/c/${writable.id}?dialog=new-container`
+        ? `${containerPath(writable)}?dialog=new-container`
         : undefined,
     // GM-only, like the dialog it opens: creating from scratch is the GM's.
     newDatabaseHref:
-      writable && canCreateItem(principal) ? `/c/${writable.id}?dialog=add` : undefined,
+      writable && canCreateItem(principal) ? `${containerPath(writable)}?dialog=add` : undefined,
     navOpen: sp.nav === "1",
     drawerHref: "/catalog?nav=1",
     railCollapsed,
@@ -71,7 +75,7 @@ export default async function CatalogPage({
 
   return (
     <WorkspaceShell {...shell}>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl p-3 md:p-6">
           <div className="flex flex-wrap items-center gap-2">
             <Icon name="table" size={18} className="shrink-0 text-primary" />

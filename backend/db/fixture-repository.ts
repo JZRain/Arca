@@ -13,7 +13,8 @@
 import { randomUUID } from "node:crypto";
 
 import { normaliseStats } from "@backend/domain/item-fields";
-import { campaignId, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import { campaignId, campaignOf, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import { containerRefs, rememberName } from "@backend/lib/paths";
 
 import {
   type CharacterSheet,
@@ -35,8 +36,12 @@ import {
   changedInheritedFields,
   inheritedFieldsMessage,
   ownershipProblem,
+  sameStack,
 } from "@backend/domain/view";
 import {
+  PermissionError,
+  canRead,
+  canViewSheet,
   assertCanEditContainer,
   assertCanCreateItem,
   assertCanManageAccess,
@@ -82,6 +87,7 @@ interface Account {
   displayName: string;
   email: string;
   passwordHash: string | null;
+  resetRequestedAt?: Date | null;
 }
 
 /** A seat at one campaign's table, and what the person is there. */
@@ -95,14 +101,17 @@ interface Membership {
  *  campaign, so one campaign's containers simply do not exist from another's,
  *  the in-memory shape of every Postgres query filtering on campaign_id. */
 interface World {
-  campaigns: { id: string; name: string }[];
+  campaigns: { id: string; name: string; talespireCampaignId?: string }[];
   accounts: Account[];
   memberships: Membership[];
   stores: Record<string, Store>;
 }
 
 interface Store {
-  containers: Omit<ContainerView, "itemCount" | "carriedWeight">[];
+  containers: (Omit<ContainerView, "itemCount" | "carriedWeight" | "ref"> & {
+    /** Earlier names, so links made before a rename still resolve. */
+    formerNames?: string[];
+  })[];
   items: (ItemView & { archivedAt: Date | null })[];
   comments: CommentView[];
   /**
@@ -292,13 +301,17 @@ function stripInternal(item: ItemView & { archivedAt: Date | null }): ItemView {
 
 /** Containers carry their derived counts; nothing is stored. */
 function hydrate(
-  container: Omit<ContainerView, "itemCount" | "carriedWeight">,
+  stored: Omit<ContainerView, "itemCount" | "carriedWeight" | "ref"> & { formerNames?: string[] },
 ): ContainerView {
+  // Former names stay server-side; they only matter to address resolution.
+  const { formerNames: _formerNames, ...container } = stored;
   const items = liveItemsIn(container.id);
   return {
     ...container,
     itemCount: items.reduce((n, i) => n + i.qty, 0),
     carriedWeight: carriedWeight(items),
+    // Over the whole campaign's containers, so a shared name gets its suffix.
+    ref: containerRefs(store().containers).get(container.id) ?? container.id,
   };
 }
 
@@ -346,6 +359,14 @@ function findItem(itemId: string) {
 export const fixtureRepository: ArcaRepository = {
   async listContainers(principal) {
     return visibleContainers(principal, store().containers.map(hydrate));
+  },
+
+  async listContainerNames() {
+    return store().containers.map((c) => ({
+      id: c.id,
+      name: c.name,
+      formerNames: c.formerNames ?? [],
+    }));
   },
 
   async getContainer(principal, containerId) {
@@ -419,7 +440,10 @@ export const fixtureRepository: ArcaRepository = {
     // `undefined` means leave it alone; `null` on capacity means no limit.
     // Assigning unconditionally is exactly the data-loss bug UpdateItemInput's
     // comment warns about, one level up.
-    if (input.name !== undefined) raw.name = input.name;
+    if (input.name !== undefined && input.name !== raw.name) {
+      raw.formerNames = rememberName(raw.formerNames ?? [], raw.name);
+      raw.name = input.name;
+    }
     if (input.capacity !== undefined) raw.capacity = input.capacity;
     raw.type = type;
     raw.ownerId = ownerId;
@@ -456,7 +480,10 @@ export const fixtureRepository: ArcaRepository = {
 
   async getCharacter(principal, containerId): Promise<CharacterView | null> {
     const container = findContainer(containerId);
-    assertCanRead(principal, container);
+    // The sheet, not the inventory: party members may view it read-only.
+    if (!canViewSheet(principal, container, store().containers.map(hydrate))) {
+      throw new PermissionError("That character is not yours to open.");
+    }
     if (container.type !== "character") return null;
 
     return {
@@ -467,6 +494,16 @@ export const fixtureRepository: ArcaRepository = {
       // lowered while HP sat at the old maximum has to render legally.
       sheet: clampSheet(store().characters[containerId] ?? emptySheet()),
     };
+  },
+
+  async listPartyCharacters(principal) {
+    const all = store().containers.map(hydrate);
+    return all
+      .filter(
+        (c) =>
+          c.type === "character" && !canRead(principal, c) && canViewSheet(principal, c, all),
+      )
+      .map((c) => ({ id: c.id, name: c.name, ref: c.ref }));
   },
 
   async updateCharacter(
@@ -508,6 +545,12 @@ export const fixtureRepository: ArcaRepository = {
     // in memory and then filtered.
     assertCanRead(principal, findContainer(containerId));
     return liveItemsIn(containerId);
+  },
+
+  async listItemsIn(principal, containerIds) {
+    // Every gate first, then any reads — same order as `listItems`.
+    for (const id of containerIds) assertCanRead(principal, findContainer(id));
+    return new Map(containerIds.map((id) => [id, liveItemsIn(id)]));
   },
 
   async getItem(principal, itemId) {
@@ -747,8 +790,26 @@ export const fixtureRepository: ArcaRepository = {
     }
 
     const split = input.qty < item.qty;
+    const moving = stripInternal(item);
+    // A matching stack already there absorbs the units instead of a second
+    // row appearing beside it.
+    const target = store().items.find(
+      (i) =>
+        i.containerId === to.id &&
+        i.archivedAt === null &&
+        sameStack(stripInternal(i), moving),
+    );
 
-    if (split) {
+    if (target) {
+      target.qty += input.qty;
+      target.updatedAt = new Date();
+      if (split) {
+        item.qty -= input.qty;
+      } else {
+        item.archivedAt = new Date();
+      }
+      item.updatedAt = new Date();
+    } else if (split) {
       // A partial move splits the stack: the source keeps the remainder and a
       // NEW object arrives at the destination. Identity is preserved for the
       // part that stayed.
@@ -775,6 +836,7 @@ export const fixtureRepository: ArcaRepository = {
     return {
       movedQty: input.qty,
       split,
+      merged: target !== undefined,
       fromContainerId: from.id,
       toContainerId: to.id,
       // Resolved, not raw: a catalogue copy's stored name is empty, and this
@@ -788,12 +850,13 @@ export const fixtureRepository: ArcaRepository = {
     // not travel with them. Spreading the row and deleting the field would
     // leave the hash one forgotten `...member` away from a client component.
     return members().map(
-      ({ userId, displayName, email, role, passwordHash }) => ({
+      ({ userId, displayName, email, role, passwordHash, resetRequestedAt }) => ({
         userId,
         displayName,
         email,
         role,
         hasPassword: passwordHash !== null,
+        resetRequested: resetRequestedAt != null,
       }),
     );
   },
@@ -906,6 +969,41 @@ export const fixtureRepository: ArcaRepository = {
       }));
   },
 
+  async campaignForTaleSpire(userId, talespireId) {
+    const mine = new Set(
+      world().memberships.filter((m) => m.userId === userId).map((m) => m.campaignId),
+    );
+    const linked = world().campaigns.find(
+      (c) => c.talespireCampaignId === talespireId && mine.has(c.id),
+    );
+    return linked?.id ?? null;
+  },
+
+  async taleSpireLinkOf(principal) {
+    return world().campaigns.find((c) => c.id === campaignOf(principal))?.talespireCampaignId ?? null;
+  },
+
+  async linkTaleSpireCampaign(principal, talespireId) {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can link this campaign to TaleSpire.");
+    }
+    const here = campaignOf(principal);
+    const elsewhere = world().campaigns.find(
+      (c) => c.talespireCampaignId === talespireId && c.id !== here,
+    );
+    if (elsewhere) {
+      const runsIt = world().memberships.some(
+        (m) => m.campaignId === elsewhere.id && m.userId === principal.userId && m.role === "gm",
+      );
+      if (!runsIt) {
+        throw new ConflictError("That TaleSpire campaign is already linked to another Arca campaign.");
+      }
+      delete elsewhere.talespireCampaignId;
+    }
+    const campaign = world().campaigns.find((c) => c.id === here);
+    if (campaign) campaign.talespireCampaignId = talespireId;
+  },
+
   async createCampaign(principal, input) {
     const id = randomUUID();
     world().campaigns.push({ id, name: input.name });
@@ -936,9 +1034,24 @@ export const fixtureRepository: ArcaRepository = {
     const account = world().accounts.find((a) => a.userId === userId);
     if (!member || !account) throw new NotFoundError("No such member.");
     account.passwordHash = null;
+    account.resetRequestedAt = null;
     // The throttle is keyed by address, so a reset that did not clear it would
     // leave a locked-out member locked out with a brand new password.
     clearFailures(member.email);
+  },
+
+  async requestPasswordReset(email) {
+    const account = byEmail(email);
+    if (account) account.resetRequestedAt = new Date();
+  },
+
+  async changePassword(principal, current, next) {
+    const account = world().accounts.find((a) => a.userId === principal.userId);
+    if (!account?.passwordHash) return false;
+    if (!(await verifyPassword(current, account.passwordHash))) return false;
+    account.passwordHash = await hashPassword(next);
+    account.resetRequestedAt = null;
+    return true;
   },
 
   async enrolMemberPassword(email, password) {

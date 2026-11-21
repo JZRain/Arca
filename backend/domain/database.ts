@@ -23,7 +23,7 @@
  *
  * ## Why this is not a repository method
  *
- * It composes `listContainers` and `listItems` and derives nothing they do not
+ * It composes `listContainers` and `listItemsIn` and derives nothing they do not
  * already expose. Adding it to `ArcaRepository` would mean two copies of a
  * permission-sensitive filter — one per implementation — that have to stay
  * identical forever. One copy, over the authorised methods, cannot drift.
@@ -40,6 +40,7 @@
  */
 import type { ArcaRepository } from "@backend/db/repository";
 import { canRead } from "@backend/lib/permissions";
+import { decodeSegment, slugify } from "@backend/lib/paths";
 import type { Stats } from "@backend/domain/item-fields";
 import type { ContainerView, ItemView, Principal } from "@backend/domain/view";
 
@@ -94,10 +95,10 @@ interface Placed {
  * one pass over a list that is already in memory.
  */
 export function slugifyType(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  // One slug rule for the whole app (backend/lib/paths.ts). It used to delete
+  // every non-ASCII letter, so "Équipement" became /db/quipement and a type
+  // named in another script had no URL at all.
+  return slugify(decodeSegment(name));
 }
 
 /** Every container this principal may read, with its items. The one place that
@@ -110,16 +111,16 @@ async function readableContents(
     canRead(principal, c),
   );
 
-  // Sequential rather than `Promise.all`: the fixture store is synchronous
-  // anyway, and against Postgres a table of six people with a handful of
-  // containers is not worth opening a connection per container for.
-  const rows: Placed[] = [];
-  for (const container of containers) {
-    for (const item of await repo.listItems(principal, container.id)) {
-      rows.push({ item, container });
-    }
-  }
-  return rows;
+  // One batch for every container rather than a `listItems` per container:
+  // against Postgres each of those reloaded the whole container list, which
+  // made this sidebar section the most expensive thing on every page.
+  const contents = await repo.listItemsIn(
+    principal,
+    containers.map((c) => c.id),
+  );
+  return containers.flatMap((container) =>
+    (contents.get(container.id) ?? []).map((item) => ({ item, container })),
+  );
 }
 
 /**

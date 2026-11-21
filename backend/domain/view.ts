@@ -17,7 +17,11 @@ import {
   CharacterSheet,
   Conditions,
   DeathRolls,
+  HeroicAbilities,
+  Money,
   Profile,
+  Protection,
+  Rest,
   SkillMap,
   Spells,
 } from "./character";
@@ -102,6 +106,13 @@ export const ContainerView = z.object({
    * packs and world containers, whose access comes from their kind.
    */
   memberIds: z.array(UserId).nullable(),
+  /**
+   * This container's URL segment: its name as a slug ("seirakhan"), with the
+   * id's last eight hex digits added only when another container in the
+   * campaign has the same slug. Worked out over the WHOLE campaign by the
+   * repository (`containerRefs`), so everyone gets the same address.
+   */
+  ref: z.string(),
 });
 export type ContainerView = z.infer<typeof ContainerView>;
 
@@ -140,6 +151,39 @@ export const ItemView = z.object({
   updatedAt: z.date(),
 });
 export type ItemView = z.infer<typeof ItemView>;
+
+/**
+ * Whether two items are the same thing, so that moving one onto the other
+ * should make one bigger stack rather than two rows of "Field Rations".
+ *
+ * Copies of one catalogue entry always match. Anything else matches on what a
+ * player can SEE: name, weight, value, tags, types and stats. That includes a
+ * catalogue copy meeting a hand-typed twin, or copies of two duplicate entries
+ * — two rows of "Currency, Gold Piece" that look identical are one stack to
+ * the table, whatever link one of them happens to carry. The merged stack is
+ * the destination's, so it keeps the destination's link (or lack of one).
+ *
+ * Notes always have to agree: they are per-stack ("the one with the dent"),
+ * and merging would silently drop one side's.
+ */
+export function sameStack(
+  a: Pick<ItemView, "catalogItemId" | "name" | "weight" | "value" | "tags" | "types" | "stats" | "notes">,
+  b: Pick<ItemView, "catalogItemId" | "name" | "weight" | "value" | "tags" | "types" | "stats" | "notes">,
+): boolean {
+  if (a.notes.trim() !== b.notes.trim()) return false;
+  if (a.catalogItemId !== null && a.catalogItemId === b.catalogItemId) return true;
+  const sorted = (list: readonly string[]) =>
+    JSON.stringify([...list].map((v) => v.toLowerCase()).sort());
+  const statKeys = new Set([...Object.keys(a.stats), ...Object.keys(b.stats)]);
+  return (
+    a.name.trim().toLowerCase() === b.name.trim().toLowerCase() &&
+    a.weight === b.weight &&
+    a.value.trim() === b.value.trim() &&
+    sorted(a.tags) === sorted(b.tags) &&
+    sorted(a.types) === sorted(b.types) &&
+    [...statKeys].every((key) => (a.stats[key] ?? "") === (b.stats[key] ?? ""))
+  );
+}
 
 export const CommentView = z.object({
   id: z.string(),
@@ -237,6 +281,7 @@ export const DEFAULT_SORT: Sort = { column: "name", direction: "asc" };
  * being exact, which is the only property being defended here.
  */
 export const MAX_WEIGHT = 100_000;
+
 export const MAX_QTY = 1_000_000;
 export const MAX_CAPACITY = 1_000_000;
 
@@ -484,8 +529,13 @@ export function changedInheritedFields(
   patch: Partial<Pick<ItemView, InheritedField>>,
 ): InheritedField[] {
   const same = (a: unknown, b: unknown): boolean => {
+    // Tags and types are sets. Postgres hands memberships back in no fixed
+    // order, so the list the form displayed and the one re-read on save can
+    // differ in order alone — which refused a copy's notes edit at random.
     if (Array.isArray(a) && Array.isArray(b)) {
-      return a.length === b.length && a.every((v, i) => v === b[i]);
+      const sorted = (list: unknown[]) => list.map(String).sort();
+      const [x, y] = [sorted(a), sorted(b)];
+      return x.length === y.length && x.every((v, i) => v === y[i]);
     }
     if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
       return sameStats(a as Stats, b as Stats);
@@ -616,6 +666,10 @@ export const UpdateCharacterInput = z.object({
   profile: Profile.optional(),
   skills: SkillMap.optional(),
   spells: Spells.optional(),
+  abilities: HeroicAbilities.optional(),
+  protection: Protection.optional(),
+  money: Money.optional(),
+  rest: Rest.optional(),
 });
 export type UpdateCharacterInput = z.infer<typeof UpdateCharacterInput>;
 
@@ -628,11 +682,11 @@ export type UpdateCharacterInput = z.infer<typeof UpdateCharacterInput>;
  * ------------------------------------------------------------------ */
 
 export function itemWeight(item: Pick<ItemView, "qty" | "weight">): number {
-  return round1(item.qty * item.weight);
+  return roundWeight(item.qty * item.weight);
 }
 
 export function carriedWeight(items: readonly ItemView[]): number {
-  return round1(items.reduce((sum, item) => sum + itemWeight(item), 0));
+  return roundWeight(items.reduce((sum, item) => sum + itemWeight(item), 0));
 }
 
 export type Encumbrance = "ok" | "at-limit" | "over";
@@ -663,8 +717,16 @@ export function weightPercent(
 
 /** Weights are half-units at the smallest, so one decimal is exact, and
  *  floating-point drift across a 40-item sum never surfaces in the UI. */
-function round1(n: number): number {
-  return Math.round(n * 10) / 10;
+/** Weights are kept to three decimals, which is exact for eighths. */
+export function roundWeight(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+/** A weight as shown: at least one decimal, at most three, no trailing zeros
+ *  past the first ("0.5", "0.125", "2.0"). */
+export function formatWeight(n: number): string {
+  const fixed = roundWeight(n).toFixed(3).replace(/0+$/, "");
+  return fixed.endsWith(".") ? `${fixed}0` : fixed;
 }
 
 export function sortItems(items: readonly ItemView[], sort: Sort): ItemView[] {

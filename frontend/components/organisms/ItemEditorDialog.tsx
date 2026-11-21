@@ -10,6 +10,8 @@ import { Icon } from "@frontend/components/atoms/Icon";
 import { Modal } from "@frontend/components/molecules/Modal";
 import { StatFields } from "@frontend/components/molecules/StatFields";
 import type { ContainerView, ItemView } from "@backend/domain/view";
+import { containerPath } from "@backend/lib/paths";
+import { submitKeepingInput } from "@frontend/components/molecules/submitKeepingInput";
 
 /**
  * Add and edit are the same form. The only differences are the title, whether
@@ -77,7 +79,17 @@ export function ItemEditorDialog({
       // A new item: go to where it was put, which the container picker may
       // have changed from the container the dialog was opened on.
       const chosen = formData.get("containerId");
-      router.push(!editing && typeof chosen === "string" ? `/c/${chosen}` : closeHref);
+      const target =
+        !editing && typeof chosen === "string"
+          ? [container, ...(destinations ?? [])].find((c) => c.id === chosen)
+          : undefined;
+      router.push(
+        target
+          ? containerPath(target)
+          : !editing && typeof chosen === "string"
+            ? `/c/${chosen}` // not in the list: the server redirects it
+            : closeHref,
+      );
     });
   };
 
@@ -89,7 +101,7 @@ export function ItemEditorDialog({
       closeHref={closeHref}
       subtitle={editing ? item.name : undefined}
     >
-      <form action={onSubmit} id="item-form">
+      <form onSubmit={submitKeepingInput(onSubmit)} id="item-form">
         {editing ? <input type="hidden" name="id" value={item.id} /> : null}
 
         <div className="flex flex-col gap-4 p-4">
@@ -153,6 +165,7 @@ export function ItemEditorDialog({
           <TextField
             id="name"
             name="name"
+            autoComplete="off"
             label="Name"
             required
             readOnly={isCopy}
@@ -201,7 +214,7 @@ export function ItemEditorDialog({
               readOnly={isCopy}
               type="number"
               min={0}
-              step={0.5}
+              step="any"
               numeric
               defaultValue={item?.weight ?? 0}
               error={fieldErrors.weight}

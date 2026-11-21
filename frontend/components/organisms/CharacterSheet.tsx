@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useOptimistic, useState, useTransition } from "react";
 
 import {
@@ -27,14 +28,41 @@ import {
   conditionFor,
   derive,
   skillState,
+  skillLevel,
   skillValue,
+  SKILL_LEVEL_MAX,
+  advancementTarget,
+  castCost,
+  preparedSpellLimit,
 } from "@backend/domain/character";
 import type { CharacterView } from "@backend/domain/view";
 import { Button } from "@frontend/components/atoms/Button";
-import { Chip } from "@frontend/components/atoms/Chip";
 import { Icon } from "@frontend/components/atoms/Icon";
 import { IconButton } from "@frontend/components/atoms/IconButton";
 import { NumberStepper } from "@frontend/components/atoms/NumberStepper";
+import { RollButton } from "@frontend/components/atoms/RollButton";
+import {
+  CheckButton,
+  CheckToast,
+  type RolledCheck,
+  type UnreadCheck,
+} from "@frontend/components/molecules/CheckButton";
+import { banesFor } from "@backend/domain/checks";
+import { DiceFinder } from "@frontend/components/organisms/DiceFinder";
+import {
+  DerivedStrip,
+  HeroicAbilities,
+  Protection,
+  RestBox,
+} from "@frontend/components/organisms/CharacterSheetGear";
+import { SHEET_BOX, SHEET_HEADING } from "@frontend/components/molecules/SheetBox";
+import {
+  LongText,
+  Select,
+  TextChip,
+  TextInput,
+} from "@frontend/components/molecules/SheetFields";
+
 
 /**
  * The character sheet — SCOPE.md S1, and the one screen in Arca where every
@@ -67,8 +95,14 @@ import { NumberStepper } from "@frontend/components/atoms/NumberStepper";
 export function CharacterSheet({
   character,
   canEdit,
+  packItems = [],
+  tab = "sheet",
 }: {
   character: CharacterView;
+  /** Which section is showing — the tabs above the sheet set it. */
+  tab?: SheetTab;
+  /** Names of what this character carries — the armour picker's choices. */
+  packItems?: readonly string[];
   /** False only if the permission rules ever widen read beyond write. Today
    *  anyone who can open a sheet can edit it, but rendering the read-only case
    *  costs little and means the screen cannot leak an editable control. */
@@ -100,8 +134,46 @@ export function CharacterSheet({
     });
   };
 
+  // The last check rolled from this sheet, shown in a toast. A Dragon or a
+  // Demon on a skill marks it for advancement on the spot — the rule the
+  // player would otherwise have to remember.
+  const [lastRoll, setLastRoll] = useState<{
+    rolled: RolledCheck | null;
+    unread: UnreadCheck | null;
+    autoMarked: boolean;
+  }>({ rolled: null, unread: null, autoMarked: false });
+
+  const checks: Checks = {
+    onRolled: (rolled, skill) => {
+      let autoMarked = false;
+      if (
+        skill &&
+        canEdit &&
+        (rolled.result.dragon || rolled.result.demon) &&
+        !skillState(sheet.skills, skill).marked
+      ) {
+        save({
+          skills: {
+            ...sheet.skills,
+            [skill]: { ...skillState(sheet.skills, skill), marked: true },
+          },
+        });
+        autoMarked = true;
+      }
+      setLastRoll({ rolled, unread: null, autoMarked });
+    },
+    onUnread: (check) => setLastRoll({ rolled: null, unread: check, autoMarked: false }),
+  };
+
   return (
     <div className="flex flex-col gap-4">
+      <CheckToast
+        rolled={lastRoll.rolled}
+        unread={lastRoll.unread}
+        autoMarked={lastRoll.autoMarked}
+        onManual={(rolled, skill) => checks.onRolled(rolled, skill)}
+        onClose={() => setLastRoll({ rolled: null, unread: null, autoMarked: false })}
+      />
       {/* One live region for the whole sheet. A failed save has to say so
           somewhere a screen reader reaches, and the alternative — a message per
           control — is thirty regions competing to be announced. */}
@@ -114,28 +186,63 @@ export function CharacterSheet({
         ) : null}
       </div>
 
-      <Identity
-        character={character}
-        sheet={sheet}
-        movement={derived.movement}
-        canEdit={canEdit}
-        onSave={save}
-        onError={setError}
-      />
+      {/* One section of the sheet at a time, picked by the tabs above it
+          (?tab=). The sheet proper is the default; abilities, spells and dice
+          each get the whole width instead of a column at the bottom. */}
+      {tab === "sheet" ? (
+        <>
+          <Identity
+            character={character}
+            sheet={sheet}
+            canEdit={canEdit}
+            onSave={save}
+            onError={setError}
+          />
 
-      <Vitals sheet={sheet} canEdit={canEdit} onSave={save} />
+          <Attributes sheet={sheet} canEdit={canEdit} onSave={save} checks={checks} />
 
-      <Attributes sheet={sheet} canEdit={canEdit} onSave={save} />
+          {/* Skills down the left, what is tracked during play down the
+              right — the printed sheet's two halves. One column in the
+              docked panel. */}
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+            <Skills sheet={sheet} canEdit={canEdit} onSave={save} checks={checks} />
+            <div className="flex flex-col gap-4">
+              <Vitals sheet={sheet} canEdit={canEdit} onSave={save} />
+              <RestBox sheet={sheet} canEdit={canEdit} onSave={save} />
+              <Protection sheet={sheet} canEdit={canEdit} onSave={save} packItems={packItems} />
+            </div>
+          </div>
+        </>
+      ) : null}
 
-      <Skills sheet={sheet} canEdit={canEdit} onSave={save} />
+      {tab === "abilities" ? (
+        <HeroicAbilities sheet={sheet} canEdit={canEdit} onSave={save} />
+      ) : null}
 
-      {derived.castsSpells ? (
-        <Spells sheet={sheet} canEdit={canEdit} onSave={save} />
-      ) : (
-        <NoSpells />
-      )}
+      {tab === "spells" ? (
+        derived.castsSpells ? (
+          <Spells sheet={sheet} canEdit={canEdit} onSave={save} />
+        ) : (
+          <NoSpells />
+        )
+      ) : null}
+
+      {tab === "dice" ? (
+        <section id="dice" className={SHEET_BOX}>
+          <h2 className={`mb-2 ${SHEET_HEADING}`}>Dice</h2>
+          <DiceFinder />
+        </section>
+      ) : null}
     </div>
   );
+}
+
+export type SheetTab = "sheet" | "abilities" | "spells" | "dice";
+
+/** What a check button reports back to the sheet. */
+interface Checks {
+  onRolled: (rolled: RolledCheck, skill?: string) => void;
+  onUnread: (check: UnreadCheck) => void;
 }
 
 /* ================================================================== *
@@ -145,19 +252,18 @@ export function CharacterSheet({
 function Identity({
   character,
   sheet,
-  movement,
   canEdit,
   onSave,
   onError,
 }: {
   character: CharacterView;
   sheet: CharacterSheetData;
-  movement: number;
   canEdit: boolean;
   onSave: (patch: Partial<CharacterSheetData>) => void;
   onError: (message: string | null) => void;
 }) {
   const [, startTransition] = useTransition();
+  const router = useRouter();
   const [name, setName] = useState(character.name);
 
   /**
@@ -186,7 +292,11 @@ function Identity({
       if (!result.ok) {
         setName(character.name);
         onError(result.error ?? "Could not rename that character.");
+        return;
       }
+      // The sheet's address is the name; move to the new one before anything
+      // re-renders the old address into "not found".
+      if (result.data?.ref) router.replace(`/character/${result.data.ref}`);
     });
   };
 
@@ -194,8 +304,9 @@ function Identity({
     onSave({ profile: { ...sheet.profile, ...patch } });
 
   return (
-    <section className="rounded-lg border border-border bg-surface p-4">
-      <div className="flex flex-col gap-3 panel:flex-row panel:items-start">
+    <section className={SHEET_BOX}>
+      <div className="flex items-start gap-3">
+        <Portrait url={sheet.profile.portrait} name={character.name} />
         <div className="min-w-0 flex-1">
           <label htmlFor="character-name" className="sr-only">
             Character name
@@ -215,15 +326,12 @@ function Identity({
           />
 
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Select
-              id="kin"
-              label="Kin"
-              value={sheet.profile.kin}
+            {/* Free text, so homebrew kin are typed in; the book's kin are
+                suggestions and the only ones with their own base movement. */}
+            <KinPicker
+              kin={sheet.profile.kin}
               disabled={!canEdit}
-              onChange={(v) =>
-                setProfile({ kin: v as CharacterSheetData["profile"]["kin"] })
-              }
-              options={KINS.map((k) => ({ value: k.key, label: k.label }))}
+              onCommit={(kin) => setProfile({ kin })}
             />
 
             <TextChip
@@ -246,13 +354,6 @@ function Identity({
               }
               options={AGES.map((a) => ({ value: a.key, label: a.label }))}
             />
-
-            {/* Derived, and labelled as such: kin's base plus the AGL step.
-                There is nothing to edit here because there is nothing stored. */}
-            <Chip tone="accent">
-              <span className="text-faint">Movement</span>
-              <span className="font-mono tabular-nums">{movement} m</span>
-            </Chip>
           </div>
         </div>
       </div>
@@ -283,6 +384,23 @@ function Identity({
           onCommit={(v) => setProfile({ memento: v })}
         />
       </div>
+
+      {canEdit ? (
+        <div className="mt-3">
+          <TextInput
+            key={`portrait-${sheet.profile.portrait ?? ""}`}
+            id="portrait"
+            label="Portrait image link"
+            value={sheet.profile.portrait ?? ""}
+            placeholder="https://… (an image from Discord, an art site…)"
+            onCommit={(v) => {
+              const link = v.trim();
+              if (link === "" || /^https?:\/\/\S+$/i.test(link)) setProfile({ portrait: link });
+              else onError("A portrait must be an http(s) link to an image.");
+            }}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -307,7 +425,7 @@ function Vitals({
     // leaves about 170px a card, and the row of minus / plus / Rest does not
     // fit it — the docked panel is the PRIMARY target (Design.md Step F), so it
     // gets the comfortable layout rather than the squeezed one.
-    <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
       <PointsCard
         label="Hit points"
         hint="Maximum is CON"
@@ -328,6 +446,7 @@ function Vitals({
       />
       <DeathRollsCard
         rolls={sheet.deathRolls}
+        con={sheet.attributes.CON}
         canEdit={canEdit}
         onChange={(deathRolls) => onSave({ deathRolls })}
       />
@@ -357,9 +476,9 @@ function PointsCard({
   const accent = tone === "danger" ? "text-danger" : "text-info";
 
   return (
-    <section className="flex flex-col rounded-lg border border-border bg-surface p-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-serif text-lg font-bold text-text">{label}</h2>
+    <section className={`flex flex-col ${SHEET_BOX}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <h2 className={SHEET_HEADING}>{label}</h2>
         <span className="text-xs text-faint">{hint}</span>
       </div>
 
@@ -415,10 +534,13 @@ function PointsCard({
 
 function DeathRollsCard({
   rolls,
+  con,
   canEdit,
   onChange,
 }: {
   rolls: CharacterSheetData["deathRolls"];
+  /** Death rolls are CON rolls — shown on the dice label. */
+  con: number;
   canEdit: boolean;
   onChange: (rolls: CharacterSheetData["deathRolls"]) => void;
 }) {
@@ -426,10 +548,13 @@ function DeathRollsCard({
   const stable = rolls.successes >= DEATH_ROLL_SLOTS;
 
   return (
-    <section className="flex flex-col rounded-lg border border-border bg-surface p-4 md:col-span-2 lg:col-span-1">
+    <section className={`flex flex-col sm:col-span-2 xl:col-span-1 2xl:col-span-2 ${SHEET_BOX}`}>
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-serif text-lg font-bold text-text">Death rolls</h2>
-        <span className="text-xs text-faint">Three ends it either way</span>
+        <h2 className={SHEET_HEADING}>Death rolls</h2>
+        <span className="flex items-center gap-1 text-xs text-faint">
+          Three ends it either way
+          <RollButton notation="D20" label={`Death roll (CON ${con})`} />
+        </span>
       </div>
 
       <div className="mt-2 flex flex-col gap-2">
@@ -528,10 +653,12 @@ function Attributes({
   sheet,
   canEdit,
   onSave,
+  checks,
 }: {
   sheet: CharacterSheetData;
   canEdit: boolean;
   onSave: (patch: Partial<CharacterSheetData>) => void;
+  checks: Checks;
 }) {
   const setAttribute = (key: AttributeKey, value: number) =>
     onSave({ attributes: { ...sheet.attributes, [key]: value } });
@@ -540,9 +667,9 @@ function Attributes({
     onSave({ conditions: { ...sheet.conditions, [key]: on } });
 
   return (
-    <section className="rounded-lg border border-border bg-surface p-4">
+    <section className={SHEET_BOX}>
       <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="font-serif text-lg font-bold text-text">Attributes</h2>
+        <h2 className={SHEET_HEADING}>Attributes</h2>
         <span className="text-xs text-faint">
           Base chance and conditions are derived
         </span>
@@ -553,7 +680,7 @@ function Attributes({
           inside 380px gives it 110px. The hard rule is no horizontal scroll at
           375px, and a stepper that does not fit its column is how you break
           it. */}
-      <div className="grid grid-cols-1 gap-3 panel:grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
         {ATTRIBUTE_KEYS.map((key) => (
           <AttributeBox
             key={key}
@@ -563,9 +690,13 @@ function Attributes({
             canEdit={canEdit}
             onScore={(value) => setAttribute(key, value)}
             onCondition={(on) => setCondition(conditionFor(key).key, on)}
+            banes={banesFor(sheet, key)}
+            checks={checks}
           />
         ))}
       </div>
+
+      <DerivedStrip sheet={sheet} />
     </section>
   );
 }
@@ -577,6 +708,8 @@ function AttributeBox({
   canEdit,
   onScore,
   onCondition,
+  banes,
+  checks,
 }: {
   attribute: AttributeKey;
   score: number;
@@ -584,26 +717,38 @@ function AttributeBox({
   canEdit: boolean;
   onScore: (value: number) => void;
   onCondition: (on: boolean) => void;
+  banes: string[];
+  checks: Checks;
 }) {
   const { label: conditionLabel } = conditionFor(attribute);
 
+  // Compact: the docked TaleSpire panel is ~380px, and six tall boxes pushed
+  // the skills a full screen down. Name and die on one line, base chance and
+  // condition on another.
   return (
     <div
-      className={`flex flex-col gap-2 rounded-md border p-3 ${
+      className={`flex flex-col gap-1.5 rounded-md border p-2 ${
         condition ? "border-warning bg-warning-weak" : "border-border bg-surface2"
       }`}
     >
-      <div>
+      <div className="flex items-center justify-between gap-1">
         <label
           htmlFor={`attr-${attribute}`}
-          className="block font-mono text-sm font-bold text-text"
+          className="font-mono text-sm font-bold text-text"
           title={ATTRIBUTE_LABELS[attribute]}
         >
           {attribute}
+          <span className="ml-1 font-sans text-xs font-normal text-faint">
+            {ATTRIBUTE_LABELS[attribute]}
+          </span>
         </label>
-        <span className="text-xs text-faint">
-          {ATTRIBUTE_LABELS[attribute]}
-        </span>
+        <CheckButton
+          name={ATTRIBUTE_LABELS[attribute]}
+          target={score}
+          banes={banes}
+          onRolled={(rolled) => checks.onRolled(rolled)}
+          onUnread={checks.onUnread}
+        />
       </div>
 
       {canEdit ? (
@@ -617,37 +762,28 @@ function AttributeBox({
           size="sm"
         />
       ) : (
-        <p className="font-mono text-xl font-bold tabular-nums text-text">
-          {score}
-        </p>
+        <p className="font-mono text-xl font-bold tabular-nums text-text">{score}</p>
       )}
 
-      <p className="text-xs text-muted">
-        Base chance{" "}
-        <span className="font-mono tabular-nums text-text">
-          {baseChance(score)}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+        <span className="text-muted">
+          Base chance{" "}
+          <span className="font-mono tabular-nums text-text">{baseChance(score)}</span>
         </span>
-      </p>
-
-      <label
-        className={`flex items-center gap-2 text-xs ${
-          canEdit ? "cursor-pointer" : ""
-        }`}
-      >
-        <input
-          type="checkbox"
-          checked={condition}
-          disabled={!canEdit}
-          onChange={(e) => onCondition(e.target.checked)}
-          className="h-4 w-4 shrink-0 accent-[var(--color-warning)]"
-        />
-        <span className={condition ? "font-medium text-warning" : "text-faint"}>
-          {conditionLabel}
-        </span>
-        <span className="sr-only">
-          , a condition on {ATTRIBUTE_LABELS[attribute]}
-        </span>
-      </label>
+        <label className={`relative flex items-center gap-1.5 ${canEdit ? "cursor-pointer" : ""}`}>
+          <input
+            type="checkbox"
+            checked={condition}
+            disabled={!canEdit}
+            onChange={(e) => onCondition(e.target.checked)}
+            className="h-4 w-4 shrink-0 accent-[var(--color-warning)]"
+          />
+          <span className={condition ? "font-medium text-warning" : "text-faint"}>
+            {conditionLabel}
+          </span>
+          <span className="sr-only">, a condition on {ATTRIBUTE_LABELS[attribute]}</span>
+        </label>
+      </div>
     </div>
   );
 }
@@ -656,21 +792,29 @@ function AttributeBox({
  * Skills
  * ================================================================== */
 
+type SkillPatch = { trained?: boolean; marked?: boolean; advances?: number };
+
 function Skills({
   sheet,
   canEdit,
   onSave,
+  checks,
 }: {
   sheet: CharacterSheetData;
   canEdit: boolean;
   onSave: (patch: Partial<CharacterSheetData>) => void;
+  checks: Checks;
 }) {
   // Thirty-three skills is a lot of rows in a 380px panel, and most of them are
   // untrained most of the time. The filter is the difference between a sheet
   // you can use at the table and one you scroll past.
   const [trainedOnly, setTrainedOnly] = useState(false);
+  // Levels are read-only until asked for: a stepper on every row is thirty-
+  // three chances to change a number by accident mid-session.
+  const [editingLevels, setEditingLevels] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
 
-  const setSkill = (name: string, patch: { trained?: boolean; marked?: boolean }) =>
+  const setSkill = (name: string, patch: SkillPatch) =>
     onSave({
       skills: {
         ...sheet.skills,
@@ -681,28 +825,61 @@ function Skills({
   const trainedCount = SKILLS.filter(
     (s) => skillState(sheet.skills, s.name).trained,
   ).length;
+  const marked = SKILLS.filter((s) => skillState(sheet.skills, s.name).marked);
 
   return (
-    <section className="rounded-lg border border-border bg-surface p-4">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-serif text-lg font-bold text-text">Skills</h2>
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-faint">
-            {trainedCount} trained · value is the base chance, doubled
-          </span>
-          {/* Labelled with the ACTION, not the state. A button reading "Show
-              all" while everything is already shown is a button that has told
-              you what it is rather than what it does. */}
+    <section className={`@container ${SHEET_BOX}`}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className={SHEET_HEADING}>Skills</h2>
+          <p className="text-xs text-faint">
+            {trainedCount} trained · {marked.length} marked for advancement
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Labelled with the ACTION, not the state. */}
           <Button
             size="sm"
-            variant={trainedOnly ? "primary" : "secondary"}
+            variant={trainedOnly ? "primary" : "ghost"}
             onClick={() => setTrainedOnly((on) => !on)}
             aria-pressed={trainedOnly}
           >
             {trainedOnly ? "Show all" : "Trained only"}
           </Button>
+          {canEdit ? (
+            <>
+              <Button
+                size="sm"
+                variant={editingLevels ? "primary" : "ghost"}
+                icon={editingLevels ? "check" : "edit"}
+                onClick={() => setEditingLevels((on) => !on)}
+                aria-pressed={editingLevels}
+              >
+                {editingLevels ? "Done" : "Edit levels"}
+              </Button>
+              <Button
+                size="sm"
+                variant={advancing ? "primary" : "secondary"}
+                icon="arrow-up"
+                onClick={() => setAdvancing((on) => !on)}
+                aria-pressed={advancing}
+                aria-controls="advancement"
+              >
+                Advancement{marked.length > 0 ? ` (${marked.length})` : ""}
+              </Button>
+            </>
+          ) : null}
         </div>
       </div>
+
+      {advancing && canEdit ? (
+        <Advancement
+          sheet={sheet}
+          marked={marked.map((s) => s.name)}
+          onSkill={setSkill}
+          onClose={() => setAdvancing(false)}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-4">
         {SKILL_KINDS.map(({ kind, label }) => (
@@ -712,12 +889,102 @@ function Skills({
             label={label}
             sheet={sheet}
             trainedOnly={trainedOnly}
+            editingLevels={editingLevels && canEdit}
             canEdit={canEdit}
             onSkill={setSkill}
+            checks={checks}
           />
         ))}
       </div>
+      <p className="mt-3 text-xs text-faint">
+        Left box: trained (doubles the starting level). Right box: marked for
+        advancement — tick it when a roll comes up a dragon or a demon.
+      </p>
     </section>
+  );
+}
+
+/**
+ * Advancement, the Dragonbane way: between sessions, roll a d20 for every
+ * marked skill; higher than the level raises it by one. The sheet cannot see
+ * TaleSpire's dice, so each marked skill gets its die (inside TaleSpire) and
+ * two answers. Either answer spends the mark.
+ */
+function Advancement({
+  sheet,
+  marked,
+  onSkill,
+  onClose,
+}: {
+  sheet: CharacterSheetData;
+  marked: string[];
+  onSkill: (name: string, patch: SkillPatch) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      id="advancement"
+      className="mb-4 rounded-sm border border-primary bg-primary-weak p-3"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="font-serif text-sm font-bold uppercase tracking-wider text-text">
+          Advancement
+        </h3>
+        <IconButton icon="close" label="Close advancement" size={14} onClick={onClose} />
+      </div>
+      {marked.length === 0 ? (
+        <p className="text-sm text-muted">
+          No skills marked. Tick a skill&apos;s right-hand box when a roll comes
+          up a dragon (1) or a demon (20); between sessions, roll for each here.
+        </p>
+      ) : (
+        <>
+          <p className="mb-2 text-sm text-muted">
+            Roll a d20 for each. Higher than the level raises it by one.
+          </p>
+          <ul className="flex flex-col gap-2">
+            {marked.map((name) => {
+              const skill = SKILLS.find((s) => s.name === name);
+              if (!skill) return null;
+              const state = skillState(sheet.skills, name);
+              const level = skillLevel(sheet.attributes[skill.attribute], state);
+              const target = advancementTarget(level);
+              return (
+                <li
+                  key={name}
+                  className="flex flex-wrap items-center gap-2 rounded-sm bg-surface px-3 py-2"
+                >
+                  <span className="min-w-0 flex-1 font-medium text-text">{name}</span>
+                  <span className="text-sm text-muted">
+                    {target === null ? (
+                      "Already 18"
+                    ) : (
+                      <>
+                        beat <span className="font-mono font-bold text-text">{target}</span>
+                      </>
+                    )}
+                  </span>
+                  <RollButton notation="D20" label={`Advance ${name} (beat ${level})`} />
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={target === null}
+                    onClick={() =>
+                      onSkill(name, { marked: false, advances: (state.advances ?? 0) + 1 })
+                    }
+                  >
+                    Raised +1
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => onSkill(name, { marked: false })}>
+                    No change
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -726,15 +993,19 @@ function SkillGroup({
   label,
   sheet,
   trainedOnly,
+  editingLevels,
   canEdit,
   onSkill,
+  checks,
 }: {
   kind: SkillKind;
   label: string;
   sheet: CharacterSheetData;
   trainedOnly: boolean;
+  editingLevels: boolean;
   canEdit: boolean;
-  onSkill: (name: string, patch: { trained?: boolean; marked?: boolean }) => void;
+  onSkill: (name: string, patch: SkillPatch) => void;
+  checks: Checks;
 }) {
   const rows = SKILLS.filter((s) => s.kind === kind).filter(
     (s) => !trainedOnly || skillState(sheet.skills, s.name).trained,
@@ -756,16 +1027,23 @@ function SkillGroup({
       <h3 className="mb-1 font-serif text-sm font-bold uppercase tracking-wider text-muted">
         {label}
       </h3>
-      <ul className="grid gap-x-6 lg:grid-cols-2">
+      {/* Columns, not a grid: a grid fills row by row, so an alphabetical
+          list read A, Aw, B, Be... across. Columns fill the left one top to
+          bottom first, the way a printed sheet reads. Two only when the BOX is
+          wide enough (a container query), so names are not cut to "Acrobat…"
+          and the editing stepper always fits. */}
+      <ul className={`gap-x-6 ${editingLevels ? "@3xl:columns-2" : "@xl:columns-2"}`}>
         {rows.map((skill) => {
           const state = skillState(sheet.skills, skill.name);
           const score = sheet.attributes[skill.attribute];
+          const level = skillLevel(score, state);
+          const raised = (state.advances ?? 0) > 0;
           return (
             <li
               key={skill.name}
-              className="flex items-center gap-2 border-b border-border py-1.5 last:border-0"
+              className="flex break-inside-avoid items-center gap-2 border-b border-border py-1.5 last:border-0"
             >
-              <label className="flex min-w-0 flex-1 items-center gap-2">
+              <label className="flex min-w-0 flex-1 items-center gap-2" title={skill.name}>
                 <input
                   type="checkbox"
                   checked={state.trained}
@@ -788,18 +1066,49 @@ function SkillGroup({
                 {skill.attribute}
               </span>
 
-              <span
-                className={`w-8 shrink-0 text-right font-mono text-base tabular-nums ${
-                  state.trained ? "font-bold text-primary" : "text-muted"
-                }`}
-              >
-                {skillValue(score, state.trained)}
-              </span>
+              {editingLevels ? (
+                <NumberStepper
+                  id={`skill-level-${skill.name.replace(/\W+/g, "-")}`}
+                  label={`${skill.name} level`}
+                  value={level}
+                  min={1}
+                  max={SKILL_LEVEL_MAX}
+                  size="sm"
+                  onChange={(next) =>
+                    onSkill(skill.name, {
+                      advances: next - skillValue(score, state.trained),
+                    })
+                  }
+                />
+              ) : (
+                <span
+                  className={`w-8 shrink-0 text-right font-mono text-base tabular-nums ${
+                    state.trained || raised ? "font-bold text-primary" : "text-muted"
+                  }`}
+                  title={raised ? `Raised ${state.advances ?? 0} by advancement` : undefined}
+                >
+                  {level}
+                </span>
+              )}
+
+              {/* Rolls the check — in TaleSpire's tray inside the Symbiote, in
+                  the browser otherwise — with banes from the attribute's
+                  condition and from armour that lists this skill. */}
+              <CheckButton
+                name={skill.name}
+                target={level}
+                banes={banesFor(sheet, skill.attribute, skill.name)}
+                onRolled={(rolled) => checks.onRolled(rolled, skill.name)}
+                onUnread={(check) => checks.onUnread({ ...check, skill: skill.name })}
+              />
 
               {/* The advancement tick. Earned on a dragon or a demon, spent
-                  between sessions — so it is a state a player sets during play,
-                  not a derived one. */}
-              <label className="shrink-0" title="Advancement mark">
+                  between sessions. `relative` contains the sr-only span (see
+                  the page's blank-scroll fix). */}
+              <label
+                className="relative flex shrink-0 items-center"
+                title="Marked for advancement"
+              >
                 <input
                   type="checkbox"
                   checked={state.marked}
@@ -827,15 +1136,11 @@ function SkillGroup({
 
 function NoSpells() {
   return (
-    <section className="rounded-lg border border-border bg-surface p-4">
-      <h2 className="mb-1 font-serif text-lg font-bold text-text">Spells</h2>
+    <section className={SHEET_BOX}>
+      <h2 className={`mb-1 ${SHEET_HEADING}`}>Spells</h2>
       <p className="text-base text-muted">
-        This section appears once a magic skill is trained — Animism,
-        Elementalism or Mentalism.
-      </p>
-      <p className="mt-1 text-sm text-faint">
-        Which is the object-graph point made small: a spell list is a property
-        of what the character IS, not a section every sheet has to carry empty.
+        Train a magic skill — Animism, Elementalism or Mentalism — and the spell
+        list opens here.
       </p>
     </section>
   );
@@ -850,292 +1155,329 @@ function Spells({
   canEdit: boolean;
   onSave: (patch: Partial<CharacterSheetData>) => void;
 }) {
+  // Read-only until the pencil, like heroic abilities.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  /** The last cast, so its WP can be given back. */
+  const [cast, setCast] = useState<{ id: string; before: number; label: string } | null>(null);
   const setSpells = (spells: Spell[]) => onSave({ spells });
 
-  const add = () =>
+  const add = (rank: number) => {
+    const id =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `spell-${Date.now()}`;
     setSpells([
       ...sheet.spells,
-      {
-        id:
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `spell-${Date.now()}`,
-        name: "New spell",
-        rank: 1,
-        school: "",
-        notes: "",
-      },
+      { id, name: rank === 0 ? "New trick" : "New spell", rank, school: "", notes: "", prepared: false },
     ]);
+    setEditingId(id);
+  };
 
   const patch = (id: string, fields: Partial<Spell>) =>
-    setSpells(
-      sheet.spells.map((s) => (s.id === id ? { ...s, ...fields } : s)),
+    setSpells(sheet.spells.map((s) => (s.id === id ? { ...s, ...fields } : s)));
+
+  const spend = (spell: Spell, powerLevel: number) => {
+    const cost = castCost(spell.rank, powerLevel);
+    if (sheet.wp < cost) return;
+    onSave({ wp: sheet.wp - cost });
+    setCast({
+      id: spell.id,
+      before: sheet.wp,
+      label: spell.rank === 0 ? spell.name : `${spell.name} at power ${powerLevel}`,
+    });
+  };
+
+  const tricks = sheet.spells.filter((s) => s.rank === 0);
+  const spells = sheet.spells.filter((s) => s.rank > 0);
+  const limit = preparedSpellLimit(sheet.attributes.INT);
+  const prepared = spells.filter((s) => s.prepared).length;
+  const { maxWp } = derive(sheet);
+
+  const editForm = (spell: Spell) => (
+    <li
+      key={spell.id}
+      className="grid items-end gap-2 rounded-sm border border-primary bg-surface2 p-3 panel:grid-cols-[1fr_auto]"
+    >
+      <TextInput
+        id={`spell-name-${spell.id}`}
+        label="Name"
+        value={spell.name}
+        onCommit={(name) => {
+          if (name.trim()) patch(spell.id, { name: name.trim() });
+        }}
+      />
+      <div>
+        <label htmlFor={`spell-rank-${spell.id}`} className="mb-1 block text-sm font-medium text-muted">
+          Rank (0 = trick)
+        </label>
+        <NumberStepper
+          id={`spell-rank-${spell.id}`}
+          label="rank"
+          value={spell.rank}
+          min={0}
+          max={3}
+          size="sm"
+          onChange={(rank) => patch(spell.id, { rank })}
+        />
+      </div>
+      <div className="panel:col-span-2">
+        <TextInput
+          id={`spell-school-${spell.id}`}
+          label="School"
+          value={spell.school}
+          placeholder="Elementalism"
+          onCommit={(school) => patch(spell.id, { school })}
+        />
+      </div>
+      <div className="panel:col-span-2">
+        <LongText
+          id={`spell-notes-${spell.id}`}
+          label="Effect"
+          value={spell.notes}
+          placeholder="What it does."
+          onCommit={(notes) => patch(spell.id, { notes })}
+        />
+      </div>
+      <div className="flex items-center gap-2 panel:col-span-2">
+        <Button size="sm" variant="primary" icon="check" onClick={() => setEditingId(null)}>
+          Done
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          icon="trash"
+          className="ml-auto"
+          onClick={() => {
+            setSpells(sheet.spells.filter((s) => s.id !== spell.id));
+            setEditingId(null);
+          }}
+        >
+          Forget
+        </Button>
+      </div>
+    </li>
+  );
+
+  const card = (spell: Spell) => {
+    const isTrick = spell.rank === 0;
+    const canPrepare = spell.prepared || prepared < limit;
+    return (
+      <li key={spell.id} className="rounded-sm border border-border bg-surface2 p-3">
+        <div className="flex items-start gap-2">
+          <h3 className="min-w-0 flex-1 font-medium text-text">{spell.name}</h3>
+          <span className="shrink-0 rounded-sm bg-accent-weak px-1.5 py-0.5 font-mono text-xs text-accent">
+            {isTrick ? "Trick" : `Rank ${spell.rank}`}
+          </span>
+          {canEdit ? (
+            <IconButton
+              icon="edit"
+              label={`Edit ${spell.name}`}
+              size={14}
+              onClick={() => setEditingId(spell.id)}
+              className="-my-1 h-7 w-7"
+            />
+          ) : null}
+        </div>
+        {spell.school.trim() ? (
+          <p className="text-xs uppercase tracking-wide text-faint">{spell.school}</p>
+        ) : null}
+        {spell.notes.trim() ? (
+          <p className="mt-1 whitespace-pre-line text-sm text-muted">{spell.notes}</p>
+        ) : null}
+        {canEdit ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {isTrick ? (
+              <Button size="sm" variant="secondary" disabled={sheet.wp < 1} onClick={() => spend(spell, 1)}>
+                Cast (1 WP)
+              </Button>
+            ) : (
+              <>
+                <label className="relative mr-1 flex items-center gap-1.5 text-sm text-text">
+                  <input
+                    type="checkbox"
+                    checked={spell.prepared ?? false}
+                    disabled={!canPrepare}
+                    onChange={(e) => patch(spell.id, { prepared: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--color-primary)]"
+                  />
+                  Prepared
+                </label>
+                {spell.prepared
+                  ? [1, 2, 3].map((pl) => (
+                      <Button
+                        key={pl}
+                        size="sm"
+                        variant="secondary"
+                        disabled={sheet.wp < castCost(spell.rank, pl)}
+                        onClick={() => spend(spell, pl)}
+                      >
+                        Cast {pl} ({castCost(spell.rank, pl)} WP)
+                      </Button>
+                    ))
+                  : !canPrepare ? (
+                      <span className="text-xs text-faint">Unprepare another first ({limit} at most)</span>
+                    ) : null}
+              </>
+            )}
+            {cast?.id === spell.id ? (
+              <span className="flex items-center gap-2 text-xs text-muted">
+                WP {cast.before} → {sheet.wp}
+                <button
+                  type="button"
+                  className="text-primary underline-offset-2 hover:underline"
+                  onClick={() => {
+                    onSave({ wp: cast.before });
+                    setCast(null);
+                  }}
+                >
+                  Undo
+                </button>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </li>
     );
+  };
 
   return (
-    <section className="rounded-lg border border-border bg-surface p-4">
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="font-serif text-lg font-bold text-text">Spells</h2>
-        <span className="text-xs text-faint">
-          {sheet.spells.length} known
+    <section className={SHEET_BOX}>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className={SHEET_HEADING}>Spells</h2>
+        <span className="flex items-center gap-2">
+          <span className="text-xs text-faint">
+            Prepared {prepared} / {limit} (INT base chance)
+          </span>
+          <span
+            data-testid="spells-wp"
+            className="rounded-sm bg-info-weak px-2 py-0.5 font-mono text-sm tabular-nums text-info"
+          >
+            WP {sheet.wp} / {maxWp}
+          </span>
         </span>
       </div>
 
-      {sheet.spells.length === 0 ? (
-        <p className="mb-3 text-base text-muted">Nothing learned yet.</p>
+      <h3 className="mb-2 font-serif text-sm font-bold uppercase tracking-wider text-muted">
+        Magic tricks <span className="font-sans text-xs normal-case tracking-normal text-faint">· 1 WP · no preparing</span>
+      </h3>
+      {tricks.length === 0 ? (
+        <p className="mb-3 text-base text-muted">No magic tricks yet.</p>
       ) : (
         <ul className="mb-3 flex flex-col gap-2">
-          {sheet.spells.map((spell) => (
-            <li
-              key={spell.id}
-              className="grid items-end gap-2 rounded-md border border-border bg-surface2 p-3 md:grid-cols-[1fr_auto_10rem_auto]"
-            >
-              <TextInput
-                id={`spell-name-${spell.id}`}
-                label="Name"
-                value={spell.name}
-                disabled={!canEdit}
-                onCommit={(name) => patch(spell.id, { name })}
-              />
-              <div>
-                <label
-                  htmlFor={`spell-rank-${spell.id}`}
-                  className="mb-1 block text-sm font-medium text-muted"
-                >
-                  Rank
-                </label>
-                {canEdit ? (
-                  <NumberStepper
-                    id={`spell-rank-${spell.id}`}
-                    label="rank"
-                    value={spell.rank}
-                    min={0}
-                    max={3}
-                    onChange={(rank) => patch(spell.id, { rank })}
-                  />
-                ) : (
-                  <p className="font-mono text-base tabular-nums text-text">
-                    {spell.rank}
-                  </p>
-                )}
-              </div>
-              <TextInput
-                id={`spell-school-${spell.id}`}
-                label="School"
-                value={spell.school}
-                disabled={!canEdit}
-                placeholder="Elementalism"
-                onCommit={(school) => patch(spell.id, { school })}
-              />
-              {canEdit ? (
-                <IconButton
-                  icon="trash"
-                  label={`Forget ${spell.name}`}
-                  size={36}
-                  onClick={() =>
-                    setSpells(sheet.spells.filter((s) => s.id !== spell.id))
-                  }
-                  className="border border-border hover:text-danger"
-                />
-              ) : null}
-            </li>
-          ))}
+          {tricks.map((s) => (editingId === s.id && canEdit ? editForm(s) : card(s)))}
+        </ul>
+      )}
+
+      <h3 className="mb-2 font-serif text-sm font-bold uppercase tracking-wider text-muted">
+        Spells <span className="font-sans text-xs normal-case tracking-normal text-faint">· 2 WP per power level · prepare to cast</span>
+      </h3>
+      {spells.length === 0 ? (
+        <p className="mb-3 text-base text-muted">No spells learned yet.</p>
+      ) : (
+        <ul className="mb-3 flex flex-col gap-2">
+          {spells.map((s) => (editingId === s.id && canEdit ? editForm(s) : card(s)))}
         </ul>
       )}
 
       {canEdit ? (
-        <Button size="sm" icon="plus" onClick={add}>
-          Add spell
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" icon="plus" onClick={() => add(1)}>
+            Add spell
+          </Button>
+          <Button size="sm" icon="plus" variant="ghost" onClick={() => add(0)}>
+            Add magic trick
+          </Button>
+        </div>
       ) : null}
     </section>
   );
 }
 
-/* ================================================================== *
- * Small shared inputs
- *
- * Text holds its own state and commits on blur. Every other control on this
- * sheet writes on click, but a field that reverted mid-word — which optimistic
- * state would do on every keystroke's round trip — is a field nobody can type
- * a sentence into.
- * ================================================================== */
+const CUSTOM_KIN = "__custom";
+/** The book's kin, without "Other": a homebrew kin is named, not "Other". */
+const BOOK_KIN = KINS.filter((k) => k.key !== "other");
 
-function TextInput({
-  id,
-  label,
-  value,
-  placeholder,
+/**
+ * Kin: every kin from the book in a dropdown, and "Custom…" for anything
+ * else, which opens a text field for its name. A dropdown rather than the old
+ * suggestion list, because a browser filters suggestions by what is already
+ * typed — with "Human" filled in, Human was the only kin it would ever offer.
+ */
+function KinPicker({
+  kin,
   disabled,
   onCommit,
 }: {
-  id: string;
-  label: string;
-  value: string;
-  placeholder?: string;
-  disabled?: boolean;
-  onCommit: (value: string) => void;
+  kin: string;
+  disabled: boolean;
+  onCommit: (kin: string) => void;
 }) {
-  const [draft, setDraft] = useState(value);
-
-  return (
-    <div className="min-w-0">
-      <label htmlFor={id} className="mb-1 block text-sm font-medium text-muted">
-        {label}
-      </label>
-      <input
-        id={id}
-        value={draft}
-        disabled={disabled}
-        placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        // From the event, not from `draft` — see the note on `commitName`.
-        onBlur={(e) => {
-          if (e.currentTarget.value !== value) onCommit(e.currentTarget.value);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setDraft(value);
-        }}
-        className="h-9 w-full rounded-md border border-border bg-surface px-2 text-base text-text placeholder:text-faint"
-      />
-    </div>
+  const known = BOOK_KIN.find(
+    (k) => k.key === kin.trim().toLowerCase() || k.label.toLowerCase() === kin.trim().toLowerCase(),
   );
-}
-
-function LongText({
-  id,
-  label,
-  value,
-  placeholder,
-  disabled,
-  onCommit,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  placeholder?: string;
-  disabled?: boolean;
-  onCommit: (value: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
+  const [custom, setCustom] = useState(!known);
 
   return (
-    <div>
-      <label htmlFor={id} className="mb-1 block text-sm font-medium text-muted">
-        {label}
-      </label>
-      <textarea
-        id={id}
-        value={draft}
-        rows={2}
+    <>
+      <Select
+        id="kin"
+        label="Kin"
+        value={custom ? CUSTOM_KIN : (known?.key ?? CUSTOM_KIN)}
         disabled={disabled}
-        placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={(e) => {
-          if (e.currentTarget.value !== value) onCommit(e.currentTarget.value);
+        onChange={(value) => {
+          if (value === CUSTOM_KIN) {
+            setCustom(true);
+            return;
+          }
+          setCustom(false);
+          const picked = BOOK_KIN.find((k) => k.key === value);
+          if (picked) onCommit(picked.label);
         }}
-        className="w-full rounded-md border border-border bg-surface2 p-2 text-base text-text placeholder:text-faint"
+        options={[
+          ...BOOK_KIN.map((k) => ({ value: k.key, label: k.label })),
+          { value: CUSTOM_KIN, label: "Custom…" },
+        ]}
       />
-    </div>
-  );
-}
-
-/** A compact labelled select that reads as a chip in the identity row. */
-function Select({
-  id,
-  label,
-  value,
-  options,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  options: { value: string; label: string }[];
-  disabled?: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    // The focus ring is drawn on the whole chip, not on the bare control
-    // inside it: the control has no border of its own, so the app's standard
-    // outline (globals.css, "never removed") goes where the edge actually is.
-    <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface2 px-1.5 py-0.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
-      <label htmlFor={id} className="text-xs text-faint">
-        {label}
-      </label>
-      <select
-        id={id}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        className="bg-transparent text-xs text-text focus:outline-none"
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </span>
-  );
-}
-
-/** Free text that still reads as a chip — profession, where an enum would cost
- *  every homebrew class and buy nothing, since nothing is derived from it. */
-function TextChip({
-  id,
-  label,
-  value,
-  placeholder,
-  suggestions,
-  disabled,
-  onCommit,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  placeholder?: string;
-  suggestions?: readonly string[];
-  disabled?: boolean;
-  onCommit: (value: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const listId = `${id}-suggestions`;
-
-  return (
-    // The focus ring is drawn on the whole chip, not on the bare control
-    // inside it: the control has no border of its own, so the app's standard
-    // outline (globals.css, "never removed") goes where the edge actually is.
-    <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-surface2 px-1.5 py-0.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
-      <label htmlFor={id} className="text-xs text-faint">
-        {label}
-      </label>
-      <input
-        id={id}
-        value={draft}
-        disabled={disabled}
-        placeholder={placeholder}
-        list={suggestions ? listId : undefined}
-        size={Math.max(8, draft.length || 8)}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={(e) => {
-          if (e.currentTarget.value !== value) onCommit(e.currentTarget.value);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setDraft(value);
-        }}
-        className="bg-transparent text-xs text-text placeholder:text-faint focus:outline-none"
-      />
-      {suggestions ? (
-        <datalist id={listId}>
-          {suggestions.map((s) => (
-            <option key={s} value={s} />
-          ))}
-        </datalist>
+      {custom ? (
+        <TextChip
+          id="kin-custom"
+          label="Kin name"
+          value={known ? "" : kin}
+          placeholder="e.g. Goblin"
+          disabled={disabled}
+          onCommit={(value) => {
+            if (value.trim() !== "") onCommit(value.trim());
+          }}
+        />
       ) : null}
+    </>
+  );
+}
+
+/**
+ * The character's portrait, from the link on their sheet — or their initial
+ * when there is none, or the link does not load.
+ */
+function Portrait({ url, name }: { url?: string; name: string }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const show = url && url !== broken;
+  return show ? (
+    // A plain <img>: the link can point anywhere, and next/image would need
+    // every host listed in advance.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt={`Portrait of ${name}`}
+      onError={() => setBroken(url)}
+      referrerPolicy="no-referrer"
+      className="h-16 w-16 shrink-0 rounded-md border border-border-strong object-cover md:h-20 md:w-20"
+    />
+  ) : (
+    <span
+      aria-hidden="true"
+      className="grid h-16 w-16 shrink-0 place-items-center rounded-md border border-border bg-surface2 font-serif text-2xl font-bold text-muted md:h-20 md:w-20"
+    >
+      {name.trim().charAt(0).toUpperCase() || "?"}
     </span>
   );
 }

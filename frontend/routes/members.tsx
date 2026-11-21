@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -21,6 +22,9 @@ import {
   creatableContainerTypes,
 } from "@backend/lib/permissions";
 import { currentPrincipal } from "@backend/lib/session";
+import { containerPath, sheetPath } from "@backend/lib/paths";
+
+export const metadata: Metadata = { title: "Members" };
 
 /**
  * The roster — who is at this table, and the GM's two verbs for changing it.
@@ -96,11 +100,11 @@ export default async function MembersPage({
     campaignName: principal.campaignName ?? CAMPAIGN_NAME,
     newContainerHref:
       writable && creatableContainerTypes(principal).length > 0
-        ? `/c/${writable.id}?dialog=new-container`
+        ? `${containerPath(writable)}?dialog=new-container`
         : undefined,
     // GM-only, like the dialog it opens: creating from scratch is the GM's.
     newDatabaseHref:
-      writable && canCreateItem(principal) ? `/c/${writable.id}?dialog=add` : undefined,
+      writable && canCreateItem(principal) ? `${containerPath(writable)}?dialog=add` : undefined,
     navOpen: sp.nav === "1",
     drawerHref: "/members?nav=1",
     railCollapsed,
@@ -157,7 +161,7 @@ export default async function MembersPage({
 
   return (
     <WorkspaceShell {...shell}>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-2xl p-4 md:p-6">
           <div className="flex items-center gap-2">
             <Icon name="users" size={18} className="shrink-0 text-primary" />
@@ -218,7 +222,7 @@ export default async function MembersPage({
                     name. One identity, four places, nothing to keep in sync. */}
                 {characterOf.has(member.userId) ? (
                   <Link
-                    href={`/character/${characterOf.get(member.userId)!.id}`}
+                    href={sheetPath(characterOf.get(member.userId)!)}
                     className="shrink-0 text-sm text-muted hover:text-primary"
                   >
                     plays{" "}
@@ -232,6 +236,10 @@ export default async function MembersPage({
                     is the difference between a member who forgot their
                     password and one who never had one, and the GM needs to
                     tell them apart before reaching for Reset. */}
+                {member.resetRequested && member.hasPassword ? (
+                  // They asked from the sign-in screen's "Forgot password?".
+                  <Chip tone="danger">Asked for a reset</Chip>
+                ) : null}
                 {member.hasPassword ? null : (
                   <Chip tone="warning">No password yet</Chip>
                 )}
@@ -314,6 +322,10 @@ export default async function MembersPage({
                 name="displayName"
                 type="text"
                 required
+                // Someone ELSE's name: the browser's suggestions are the GM's
+                // own saved details, and Enter on an open suggestion list
+                // replaced a typed "-" with one of them ("Person").
+                autoComplete="off"
                 maxLength={80}
                 className="h-10 w-full rounded-md border border-border bg-surface2 px-2 text-base text-text"
               />
@@ -331,6 +343,7 @@ export default async function MembersPage({
                 name="email"
                 type="email"
                 required
+                autoComplete="off"
                 inputMode="email"
                 autoCapitalize="none"
                 spellCheck={false}

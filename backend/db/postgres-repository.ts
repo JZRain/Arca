@@ -32,10 +32,15 @@ import {
   changedInheritedFields,
   inheritedFieldsMessage,
   ownershipProblem,
+  sameStack,
 } from "@backend/domain/view";
 import { normaliseStats } from "@backend/domain/item-fields";
-import { campaignId, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import { campaignId, campaignOf, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import { containerRefs, rememberName } from "@backend/lib/paths";
 import {
+  PermissionError,
+  canRead,
+  canViewSheet,
   assertCanEditContainer,
   assertCanCreateItem,
   assertCanManageAccess,
@@ -114,6 +119,54 @@ async function propertyIdsByName(
     .from(propertyDefinitions)
     .where(eq(propertyDefinitions.campaignId, campaignId()));
   return new Map(rows.map((r) => [r.name, r.id]));
+}
+
+/** Sets an object's quantity, creating the property row if it has none. */
+async function writeQty(
+  tx: Transaction,
+  ids: Map<string, string>,
+  objectId: string,
+  qty: number,
+): Promise<void> {
+  const propertyDefinitionId = ids.get("qty");
+  if (!propertyDefinitionId) return;
+  await tx
+    .insert(objectProperties)
+    .values({ objectId, propertyDefinitionId, value: qty })
+    .onConflictDoUpdate({
+      target: [objectProperties.objectId, objectProperties.propertyDefinitionId],
+      set: { value: sql`excluded.value` },
+    });
+}
+
+/**
+ * A stack's quantity as it is under the caller's lock — or `null` when it is
+ * no longer a live item in `containerId`, so a merge into it must not happen.
+ */
+async function liveQtyAt(
+  tx: Transaction,
+  objectId: string,
+  containerId: string,
+): Promise<number | null> {
+  const where = await tx
+    .select({ archivedAt: objects.archivedAt, containerId: containerObjects.containerId })
+    .from(objects)
+    .innerJoin(containerObjects, eq(containerObjects.objectId, objects.id))
+    .where(eq(objects.id, objectId))
+    .limit(1);
+  const row = where[0];
+  if (!row || row.archivedAt || row.containerId !== containerId) return null;
+
+  const qty = await tx
+    .select({ value: objectProperties.value })
+    .from(objectProperties)
+    .innerJoin(
+      propertyDefinitions,
+      eq(propertyDefinitions.id, objectProperties.propertyDefinitionId),
+    )
+    .where(and(eq(objectProperties.objectId, objectId), eq(propertyDefinitions.name, "qty")))
+    .limit(1);
+  return Math.max(1, Math.trunc(asNumber(qty[0]?.value, 1)));
 }
 
 async function propertiesFor(objectIds: string[]): Promise<PropertyMap> {
@@ -269,22 +322,43 @@ async function entriesFor(entryIds: string[]): Promise<
 }
 
 async function itemsIn(containerId: string): Promise<ItemView[]> {
+  return (await itemsInMany([containerId])).get(containerId) ?? [];
+}
+
+/**
+ * The live contents of several containers in a constant number of round trips:
+ * one containment query and one `resolveItems` batch, however many containers
+ * are asked for. Every container asked for has an entry, empty or not.
+ *
+ * This is what keeps a page cheap. Loading each container's items separately
+ * was ~5 statements per container, and the container list is loaded by nearly
+ * every read — a 12-container campaign cost ~860 statements per page.
+ */
+async function itemsInMany(
+  containerIds: string[],
+): Promise<Map<string, ItemView[]>> {
+  const out = new Map<string, ItemView[]>(containerIds.map((id) => [id, []]));
+  if (containerIds.length === 0) return out;
+
   const rows = await db()
     .select({
       objectId: objects.id,
       updatedAt: objects.updatedAt,
-      position: containerObjects.position,
+      containerId: containerObjects.containerId,
     })
     .from(containerObjects)
     .innerJoin(objects, eq(objects.id, containerObjects.objectId))
     .where(
       and(
-        eq(containerObjects.containerId, containerId),
+        inArray(containerObjects.containerId, containerIds),
         isNull(objects.archivedAt),
       ),
     );
 
-  return resolveItems(rows, containerId);
+  for (const item of await resolveItems(rows)) {
+    out.get(item.containerId)?.push(item);
+  }
+  return out;
 }
 
 /**
@@ -298,8 +372,7 @@ async function itemsIn(containerId: string): Promise<ItemView[]> {
  * an object into an ItemView comes through here.
  */
 async function resolveItems(
-  rows: { objectId: string; updatedAt: Date }[],
-  containerId: string,
+  rows: { objectId: string; updatedAt: Date; containerId: string }[],
 ): Promise<ItemView[]> {
   const ids = rows.map((r) => r.objectId);
   const [props, types, links] = await Promise.all([
@@ -316,7 +389,7 @@ async function resolveItems(
     const entryId = links.get(r.objectId);
     const item = project(
       r.objectId,
-      containerId,
+      r.containerId,
       r.updatedAt,
       props.get(r.objectId),
       types.get(r.objectId),
@@ -472,35 +545,40 @@ async function loadContainers(): Promise<ContainerView[]> {
       and(eq(objects.campaignId, campaignId()), isNull(objects.archivedAt)),
     );
 
-  const props = await propertiesFor(rows.map((r) => r.id));
+  const ids = rows.map((r) => r.id);
+  const [props, contents] = await Promise.all([
+    propertiesFor(ids),
+    itemsInMany(ids),
+  ]);
+  // URL segments over the whole campaign, so a shared name gets its suffix.
+  const refs = containerRefs(rows);
 
-  return Promise.all(
-    rows.map(async (r) => {
-      const items = await itemsIn(r.id);
-      const capacityValue = props.get(r.id)?.capacity;
-      const membersValue = props.get(r.id)?.members;
-      return {
-        id: r.id as ContainerView["id"],
-        name: r.name,
-        type: r.type,
-        ownerId: r.ownerId as ContainerView["ownerId"],
-        revealed: r.revealed,
-        itemCount: items.reduce((n, i) => n + i.qty, 0),
-        carriedWeight: carriedWeight(items),
-        capacity:
-          typeof capacityValue === "number" && capacityValue > 0
-            ? capacityValue
-            : null,
-        // Absent = everyone at the table: every shared container that existed
-        // before the GM could choose has no such property, and must keep
-        // meaning what it meant.
-        memberIds:
-          r.type === "party" && Array.isArray(membersValue)
-            ? (membersValue.filter((v) => typeof v === "string") as ContainerView["memberIds"])
-            : null,
-      } satisfies ContainerView;
-    }),
-  );
+  return rows.map((r) => {
+    const items = contents.get(r.id) ?? [];
+    const capacityValue = props.get(r.id)?.capacity;
+    const membersValue = props.get(r.id)?.members;
+    return {
+      id: r.id as ContainerView["id"],
+      name: r.name,
+      type: r.type,
+      ownerId: r.ownerId as ContainerView["ownerId"],
+      revealed: r.revealed,
+      ref: refs.get(r.id) ?? r.id,
+      itemCount: items.reduce((n, i) => n + i.qty, 0),
+      carriedWeight: carriedWeight(items),
+      capacity:
+        typeof capacityValue === "number" && capacityValue > 0
+          ? capacityValue
+          : null,
+      // Absent = everyone at the table: every shared container that existed
+      // before the GM could choose has no such property, and must keep
+      // meaning what it meant.
+      memberIds:
+        r.type === "party" && Array.isArray(membersValue)
+          ? (membersValue.filter((v) => typeof v === "string") as ContainerView["memberIds"])
+          : null,
+    } satisfies ContainerView;
+  });
 }
 
 async function requireContainer(containerId: string): Promise<ContainerView> {
@@ -538,6 +616,9 @@ async function setProperties(
   }
   if (values.members !== undefined) {
     await ensurePropertyDefinitions(["members"], "Who is in a shared container");
+  }
+  if (values.formerNames !== undefined) {
+    await ensurePropertyDefinitions(["formerNames"], "Earlier names, so old links still work");
   }
   const ids = await propertyIdsByName();
   const rows = Object.entries(values)
@@ -637,6 +718,19 @@ async function setTypes(objectId: string, typeNames: string[]): Promise<void> {
 export const postgresRepository: ArcaRepository = {
   async listContainers(principal) {
     return visibleContainers(principal, await loadContainers());
+  },
+
+  async listContainerNames() {
+    const rows = await db()
+      .select({ id: containers.objectId, name: containers.name })
+      .from(containers)
+      .innerJoin(objects, eq(objects.id, containers.objectId))
+      .where(and(eq(objects.campaignId, campaignId()), isNull(objects.archivedAt)));
+    const props = await propertiesFor(rows.map((r) => r.id));
+    return rows.map((r) => ({
+      ...r,
+      formerNames: asStringArray(props.get(r.id)?.formerNames),
+    }));
   },
 
   async getContainer(principal, containerId) {
@@ -782,6 +876,13 @@ export const postgresRepository: ArcaRepository = {
         .update(containers)
         .set(fields)
         .where(eq(containers.objectId, input.id));
+    }
+
+    // A rename keeps the old name, so links made before it still resolve
+    // (backend/lib/container-ref.ts) instead of answering "No such container".
+    if (input.name !== undefined && input.name !== existing.name) {
+      const former = asStringArray((await propertiesFor([input.id])).get(input.id)?.formerNames);
+      await setProperties(input.id, { formerNames: rememberName(former, existing.name) });
     }
 
     if (input.capacity !== undefined) {
@@ -1012,8 +1113,13 @@ export const postgresRepository: ArcaRepository = {
   },
 
   async getCharacter(principal, containerId) {
-    const container = await requireContainer(containerId);
-    assertCanRead(principal, container);
+    const all = await loadContainers();
+    const container = all.find((c) => c.id === containerId);
+    if (!container) throw new NotFoundError("No such container.");
+    // The sheet, not the inventory: party members may view it read-only.
+    if (!canViewSheet(principal, container, all)) {
+      throw new PermissionError("That character is not yours to open.");
+    }
     if (container.type !== "character") return null;
 
     // The sheet lives on the container's OWN object — the same property bag
@@ -1026,6 +1132,16 @@ export const postgresRepository: ArcaRepository = {
       ownerId: container.ownerId,
       sheet: sheetFromProperties(props.get(containerId)),
     };
+  },
+
+  async listPartyCharacters(principal) {
+    const all = await loadContainers();
+    return all
+      .filter(
+        (c) =>
+          c.type === "character" && !canRead(principal, c) && canViewSheet(principal, c, all),
+      )
+      .map((c) => ({ id: c.id, name: c.name, ref: c.ref }));
   },
 
   async updateCharacter(principal, input) {
@@ -1064,6 +1180,16 @@ export const postgresRepository: ArcaRepository = {
     return itemsIn(containerId);
   },
 
+  async listItemsIn(principal, containerIds) {
+    const all = await loadContainers();
+    for (const id of containerIds) {
+      const found = all.find((c) => c.id === id);
+      if (!found) throw new NotFoundError("No such container.");
+      assertCanRead(principal, found);
+    }
+    return itemsInMany(containerIds);
+  },
+
   async getItem(principal, itemId) {
     const row = await db()
       .select({ id: objects.id, updatedAt: objects.updatedAt })
@@ -1078,10 +1204,9 @@ export const postgresRepository: ArcaRepository = {
     // Through the resolver, not straight off the object's own properties: a
     // catalogue copy stores no name, so reading it directly returned "Unnamed"
     // with its link dropped.
-    const [item] = await resolveItems(
-      [{ objectId: itemId, updatedAt: row[0].updatedAt }],
-      container.id,
-    );
+    const [item] = await resolveItems([
+      { objectId: itemId, updatedAt: row[0].updatedAt, containerId: container.id },
+    ]);
     return item ?? null;
   },
 
@@ -1304,18 +1429,36 @@ export const postgresRepository: ArcaRepository = {
     const resolved = await postgresRepository.getItem(principal, input.itemId);
     const itemName = resolved?.name ?? "Item";
 
+    // A matching stack already at the destination, which the moved units join
+    // instead of arriving as a second row (`sameStack`). Found here, then
+    // re-checked under the lock below.
+    const target = resolved
+      ? (await itemsIn(to.id)).find(
+          (i) => i.id !== input.itemId && sameStack(i, resolved),
+        )
+      : undefined;
+
     // Decided INSIDE the transaction, below, from the quantity as it is under
     // the lock. Read out here it is a guess about the past.
     let split = false;
+    let merged = false;
 
     // One transaction. A move that half-applied would put an item in two
     // places or none, and at a table both look like the app losing loot.
     await db().transaction(async (tx) => {
       // Lock the edge so two simultaneous moves of the same stack serialise
       // rather than silently overwriting each other (SCOPE.md §8.1).
+      // The target stack's edge too, when there is one. Both in ONE statement,
+      // in id order, so two opposite merges cannot each hold one lock and
+      // wait forever for the other.
+      const lockIds = [input.itemId, ...(target ? [target.id] : [])].sort();
       await tx.execute(
         sql`select 1 from ${containerObjects}
-            where ${containerObjects.objectId} = ${input.itemId}
+            where ${containerObjects.objectId} in (${sql.join(
+              lockIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})
+            order by ${containerObjects.objectId}
             for update`,
       );
 
@@ -1363,6 +1506,36 @@ export const postgresRepository: ArcaRepository = {
         );
       }
       split = input.qty < currentQty;
+
+      // The target, re-read under its lock: still at the destination, still
+      // live, and its quantity as it is now.
+      if (target) {
+        const into = await liveQtyAt(tx, target.id, to.id);
+        if (into !== null) {
+          const ids = await propertyIdsByName(tx);
+          await writeQty(tx, ids, target.id, into + input.qty);
+          await tx
+            .update(objects)
+            .set({ updatedAt: new Date() })
+            .where(eq(objects.id, target.id));
+          if (split) {
+            await writeQty(tx, ids, input.itemId, currentQty - input.qty);
+            await tx
+              .update(objects)
+              .set({ updatedAt: new Date() })
+              .where(eq(objects.id, input.itemId));
+          } else {
+            // Every unit now lives in the target; the emptied stack is
+            // archived like any removed item, so its history stays.
+            await tx
+              .update(objects)
+              .set({ archivedAt: new Date(), updatedAt: new Date() })
+              .where(eq(objects.id, input.itemId));
+          }
+          merged = true;
+          return;
+        }
+      }
 
       if (!split) {
         // The whole stack: ONE column changes. Identity, properties, notes and
@@ -1443,24 +1616,7 @@ export const postgresRepository: ArcaRepository = {
         .insert(containerObjects)
         .values({ containerId: to.id, objectId: newId });
 
-      const remaining = currentQty - input.qty;
-      const qtyPropertyId = ids.get("qty");
-      if (qtyPropertyId) {
-        await tx
-          .insert(objectProperties)
-          .values({
-            objectId: input.itemId,
-            propertyDefinitionId: qtyPropertyId,
-            value: remaining,
-          })
-          .onConflictDoUpdate({
-            target: [
-              objectProperties.objectId,
-              objectProperties.propertyDefinitionId,
-            ],
-            set: { value: sql`excluded.value` },
-          });
-      }
+      await writeQty(tx, ids, input.itemId, currentQty - input.qty);
       await tx
         .update(objects)
         .set({ updatedAt: new Date() })
@@ -1470,6 +1626,7 @@ export const postgresRepository: ArcaRepository = {
     return {
       movedQty: input.qty,
       split,
+      merged,
       fromContainerId: from.id,
       toContainerId: to.id,
       itemName,
@@ -1487,6 +1644,7 @@ export const postgresRepository: ArcaRepository = {
         // mapping it away later would put it in scope in a module that renders
         // to a page.
         hasPassword: sql<boolean>`${users.passwordHash} is not null`,
+        resetRequested: sql<boolean>`${users.passwordResetRequestedAt} is not null`,
       })
       .from(campaignMembers)
       .innerJoin(users, eq(users.id, campaignMembers.userId))
@@ -1498,6 +1656,7 @@ export const postgresRepository: ArcaRepository = {
       email: r.email,
       role: r.role,
       hasPassword: r.hasPassword,
+      resetRequested: r.resetRequested,
     }));
   },
 
@@ -1671,6 +1830,71 @@ export const postgresRepository: ArcaRepository = {
     return rows;
   },
 
+  async campaignForTaleSpire(userId, talespireId) {
+    if (!UUID.test(userId)) return null;
+    const rows = await db()
+      .select({ id: campaigns.id })
+      .from(campaigns)
+      .innerJoin(campaignMembers, eq(campaignMembers.campaignId, campaigns.id))
+      .where(
+        and(
+          eq(campaigns.talespireCampaignId, talespireId),
+          eq(campaignMembers.userId, userId),
+        ),
+      )
+      .limit(1);
+    return rows[0]?.id ?? null;
+  },
+
+  async taleSpireLinkOf(principal) {
+    const rows = await db()
+      .select({ link: campaigns.talespireCampaignId })
+      .from(campaigns)
+      .where(eq(campaigns.id, campaignOf(principal)))
+      .limit(1);
+    return rows[0]?.link ?? null;
+  },
+
+  async linkTaleSpireCampaign(principal, talespireId) {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can link this campaign to TaleSpire.");
+    }
+    const here = campaignOf(principal);
+    await db().transaction(async (tx) => {
+      const [elsewhere] = await tx
+        .select({ id: campaigns.id })
+        .from(campaigns)
+        .where(eq(campaigns.talespireCampaignId, talespireId))
+        .limit(1);
+      if (elsewhere && elsewhere.id !== here) {
+        const [seat] = await tx
+          .select({ role: campaignMembers.role })
+          .from(campaignMembers)
+          .where(
+            and(
+              eq(campaignMembers.campaignId, elsewhere.id),
+              eq(campaignMembers.userId, principal.userId),
+            ),
+          )
+          .limit(1);
+        if (seat?.role !== "gm") {
+          throw new ConflictError(
+            "That TaleSpire campaign is already linked to another Arca campaign.",
+          );
+        }
+        // One TaleSpire campaign leads to one place: the link moves.
+        await tx
+          .update(campaigns)
+          .set({ talespireCampaignId: null })
+          .where(eq(campaigns.id, elsewhere.id));
+      }
+      await tx
+        .update(campaigns)
+        .set({ talespireCampaignId: talespireId })
+        .where(eq(campaigns.id, here));
+    });
+  },
+
   async createCampaign(principal, input) {
     const created = await db().transaction(async (tx) => {
       const [campaign] = await tx
@@ -1796,12 +2020,37 @@ export const postgresRepository: ArcaRepository = {
 
     await db()
       .update(users)
-      .set({ passwordHash: null })
+      .set({ passwordHash: null, passwordResetRequestedAt: null })
       .where(eq(users.id, userId));
 
     // The throttle is keyed by address, so a reset that did not clear it would
     // leave a locked-out member locked out with a brand new password.
     clearFailures(row.email);
+  },
+
+  async requestPasswordReset(email) {
+    const wanted = normaliseEmail(email);
+    if (wanted === "") return;
+    await db()
+      .update(users)
+      .set({ passwordResetRequestedAt: new Date() })
+      .where(eq(users.email, wanted));
+  },
+
+  async changePassword(principal, current, next) {
+    if (!UUID.test(principal.userId)) return false;
+    const [row] = await db()
+      .select({ hash: users.passwordHash })
+      .from(users)
+      .where(eq(users.id, principal.userId))
+      .limit(1);
+    if (!row?.hash) return false;
+    if (!(await verifyPassword(current, row.hash))) return false;
+    await db()
+      .update(users)
+      .set({ passwordHash: await hashPassword(next), passwordResetRequestedAt: null })
+      .where(eq(users.id, principal.userId));
+    return true;
   },
 
   async enrolMemberPassword(email, password) {

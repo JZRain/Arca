@@ -123,11 +123,10 @@ export function conditionFor(attribute: AttributeKey) {
  * ------------------------------------------------------------------ */
 
 /**
- * Kin is an enum rather than free text for one reason: movement is derived
- * from it. A free-text kin would mean guessing a base movement from a string,
- * and a guessed number on a character sheet is worse than no number. `other`
- * exists so a homebrew kin is still expressible — it takes the human base and
- * says so.
+ * Kin is free text, so a homebrew kin is just typed in. The known ones are
+ * offered as suggestions and carry their base movement; anything else takes
+ * the human base of 10. Matching is by key or label, ignoring case, so rows
+ * stored back when kin was a dropdown ("elf") still resolve.
  */
 export const KINS = [
   { key: "human", label: "Human", movement: 10 },
@@ -139,10 +138,18 @@ export const KINS = [
   { key: "other", label: "Other", movement: 10 },
 ] as const;
 
-export type KinKey = (typeof KINS)[number]["key"];
-export const KinKeySchema = z.enum(
-  KINS.map((k) => k.key) as [KinKey, ...KinKey[]],
-);
+export const KinSchema = z.string().trim().max(40);
+
+/** The known kin a typed value names, if any. */
+export function knownKin(kin: string) {
+  const wanted = kin.trim().toLowerCase();
+  return KINS.find((k) => k.key === wanted || k.label.toLowerCase() === wanted);
+}
+
+/** How a stored kin reads on the sheet: a known key shows its label. */
+export function kinLabel(kin: string): string {
+  return knownKin(kin)?.label ?? kin;
+}
 
 export const AGES = [
   { key: "young", label: "Young" },
@@ -174,12 +181,23 @@ export const PROFESSIONS = [
 ] as const;
 
 export const Profile = z.object({
-  kin: KinKeySchema,
+  kin: KinSchema,
   profession: z.string().trim().max(60),
   age: AgeKeySchema,
   appearance: z.string().max(500),
   weakness: z.string().max(500),
   memento: z.string().max(200),
+  /**
+   * A link to a portrait image. A link rather than an upload: Arca stores no
+   * files. Only http(s) — anything else (a `javascript:` URL) is refused, since
+   * this lands in an <img> every party member's browser loads.
+   */
+  portrait: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === "" || /^https?:\/\/\S+$/i.test(v), "A portrait must be an http(s) link.")
+    .optional(),
 });
 export type Profile = z.infer<typeof Profile>;
 
@@ -248,17 +266,24 @@ export const SKILL_KINDS: { kind: SkillKind; label: string }[] = [
 ];
 
 /**
- * What is stored per skill, and it is deliberately only two booleans.
+ * What is stored per skill.
  *
- * `trained` doubles the value; `marked` is the advancement tick a player earns
- * on a dragon or a demon and spends between sessions. The VALUE is not here on
- * purpose — it is `baseChance(attribute) × (trained ? 2 : 1)`, so a stored
- * value would be a number that silently disagrees with the attribute the
- * moment the attribute changes.
+ * `trained` doubles the starting value; `marked` is the advancement tick a
+ * player earns on a dragon or a demon and spends between sessions; `advances`
+ * is how many points advancement has added since.
+ *
+ * The level itself is still not stored: it is the starting value
+ * (`baseChance(attribute) × (trained ? 2 : 1)`) plus `advances`, so it follows
+ * the attribute if that changes, and every advancement made is kept. Stored as
+ * the offset, not the level, for exactly that reason. Optional with a default
+ * of 0 (absent) so sheets saved before advancement existed read unchanged.
  */
+export const SKILL_LEVEL_MAX = 18;
+
 export const SkillState = z.object({
   trained: z.boolean(),
   marked: z.boolean(),
+  advances: z.coerce.number().int().min(-SKILL_LEVEL_MAX).max(SKILL_LEVEL_MAX).optional(),
 });
 export type SkillState = z.infer<typeof SkillState>;
 
@@ -271,10 +296,15 @@ export type SkillState = z.infer<typeof SkillState>;
 export const SkillMap = z.record(z.string(), SkillState);
 export type SkillMap = z.infer<typeof SkillMap>;
 
-export const DEFAULT_SKILL_STATE: SkillState = { trained: false, marked: false };
+export const DEFAULT_SKILL_STATE: SkillState = {
+  trained: false,
+  marked: false,
+  advances: 0,
+};
 
 export function skillState(skills: SkillMap, name: string): SkillState {
-  return skills[name] ?? DEFAULT_SKILL_STATE;
+  const stored = skills[name];
+  return stored ? { ...DEFAULT_SKILL_STATE, ...stored } : DEFAULT_SKILL_STATE;
 }
 
 /* ------------------------------------------------------------------ *
@@ -288,11 +318,71 @@ export const Spell = z.object({
   rank: z.coerce.number().int().min(0).max(3),
   school: z.string().trim().max(40),
   notes: z.string().max(500),
+  /** Prepared for casting. Magic tricks (rank 0) never need preparing. */
+  prepared: z.boolean().optional(),
 });
 export type Spell = z.infer<typeof Spell>;
 
+/** How many spells can be prepared at once: the INT base chance. */
+export function preparedSpellLimit(intelligence: number): number {
+  return baseChance(intelligence);
+}
+
+/** WP a cast costs: 1 for a magic trick, 2 per power level for a spell. */
+export function castCost(rank: number, powerLevel: number): number {
+  return rank === 0 ? 1 : 2 * powerLevel;
+}
+
 export const Spells = z.array(Spell).max(100);
 export type Spells = z.infer<typeof Spells>;
+
+/* ------------------------------------------------------------------ *
+ * Heroic abilities, gear, money, rest — the rest of the printed sheet
+ * ------------------------------------------------------------------ */
+
+/** A heroic ability: what it is called, what it costs in WP, what it does.
+ *  The sheet prints these beside the spells; both are WP spends. */
+export const HeroicAbility = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1, "An ability needs a name.").max(80),
+  wp: z.coerce.number().int().min(0).max(20),
+  notes: z.string().max(500),
+});
+export type HeroicAbility = z.infer<typeof HeroicAbility>;
+
+export const HeroicAbilities = z.array(HeroicAbility).max(50);
+export type HeroicAbilities = z.infer<typeof HeroicAbilities>;
+
+/** Armour or a helmet: the printed sheet's two protection boxes. Rating 0 and
+ *  an empty name is "wearing none". Banes are free text ("Sneaking, Evade"). */
+export const ArmourPiece = z.object({
+  name: z.string().trim().max(60),
+  rating: z.coerce.number().int().min(0).max(10),
+  banes: z.string().trim().max(200),
+});
+export type ArmourPiece = z.infer<typeof ArmourPiece>;
+
+export const Protection = z.object({
+  armour: ArmourPiece,
+  helmet: ArmourPiece,
+});
+export type Protection = z.infer<typeof Protection>;
+
+/** Gold, silver, copper — the sheet's purse. 1 gold = 10 silver = 100 copper,
+ *  but the coins are kept as coins: nobody at the table carries change. */
+export const Money = z.object({
+  gold: z.coerce.number().int().min(0).max(999_999),
+  silver: z.coerce.number().int().min(0).max(999_999),
+  copper: z.coerce.number().int().min(0).max(999_999),
+});
+export type Money = z.infer<typeof Money>;
+
+/** Whether this shift's round rest and stretch rest have been taken. */
+export const Rest = z.object({
+  round: z.boolean(),
+  stretch: z.boolean(),
+});
+export type Rest = z.infer<typeof Rest>;
 
 /* ------------------------------------------------------------------ *
  * Death rolls
@@ -326,8 +416,27 @@ export const CharacterSheet = z.object({
   profile: Profile,
   skills: SkillMap,
   spells: Spells,
+  abilities: HeroicAbilities,
+  protection: Protection,
+  money: Money,
+  rest: Rest,
 });
 export type CharacterSheet = z.infer<typeof CharacterSheet>;
+
+/** The sections added after the first sheet shipped, at their defaults — so a
+ *  seed or a stored sheet that predates them still reads as a whole sheet. */
+export function emptyGearSections(): Pick<
+  CharacterSheet,
+  "abilities" | "protection" | "money" | "rest"
+> {
+  const none: ArmourPiece = { name: "", rating: 0, banes: "" };
+  return {
+    abilities: [],
+    protection: { armour: { ...none }, helmet: { ...none } },
+    money: { gold: 0, silver: 0, copper: 0 },
+    rest: { round: false, stretch: false },
+  };
+}
 
 /**
  * What a character container looks like before anybody has filled anything in.
@@ -369,6 +478,7 @@ export function emptySheet(): CharacterSheet {
     },
     skills: {},
     spells: [],
+    ...emptyGearSections(),
   };
 }
 
@@ -394,6 +504,23 @@ export function skillValue(score: number, trained: boolean): number {
   return trained ? baseChance(score) * 2 : baseChance(score);
 }
 
+/** A skill's level as the sheet shows it and a roll is made under: the
+ *  starting value plus every advancement, kept within 1–18. */
+export function skillLevel(score: number, state: SkillState): number {
+  const level = skillValue(score, state.trained) + (state.advances ?? 0);
+  return Math.min(SKILL_LEVEL_MAX, Math.max(1, level));
+}
+
+/**
+ * Dragonbane advancement: roll a d20 for each marked skill; a roll HIGHER
+ * than the current level raises it by one. A level of 18 cannot improve.
+ * The sheet cannot see TaleSpire's dice, so the player reports the outcome;
+ * this is the number the roll has to beat.
+ */
+export function advancementTarget(level: number): number | null {
+  return level >= SKILL_LEVEL_MAX ? null : level;
+}
+
 /** `null` rather than `"—"`: the absence of a bonus is data, not a glyph. */
 export function damageBonus(score: number): "D4" | "D6" | null {
   if (score >= 17) return "D6";
@@ -410,8 +537,8 @@ export function maxWp(attributes: Attributes): number {
 }
 
 /** Kin sets the base; AGL moves it in steps of two. */
-export function movement(kin: KinKey, agility: number): number {
-  const base = KINS.find((k) => k.key === kin)?.movement ?? 10;
+export function movement(kin: string, agility: number): number {
+  const base = knownKin(kin)?.movement ?? 10;
   const step =
     agility <= 6 ? -4 : agility <= 9 ? -2 : agility <= 12 ? 0 : agility <= 15 ? 2 : 4;
   return Math.max(0, base + step);
@@ -510,6 +637,10 @@ export function sheetFromProperties(
     profile: section(Profile, props.profile, empty.profile),
     skills: section(SkillMap, props.skills, empty.skills),
     spells: section(Spells, props.spells, empty.spells),
+    abilities: section(HeroicAbilities, props.abilities, empty.abilities),
+    protection: section(Protection, props.protection, empty.protection),
+    money: section(Money, props.money, empty.money),
+    rest: section(Rest, props.rest, empty.rest),
   });
 }
 
@@ -526,6 +657,10 @@ export function sheetToProperties(
     profile: sheet.profile,
     skills: sheet.skills,
     spells: sheet.spells,
+    abilities: sheet.abilities,
+    protection: sheet.protection,
+    money: sheet.money,
+    rest: sheet.rest,
   };
 }
 
@@ -540,4 +675,8 @@ export const CHARACTER_PROPERTY_NAMES = [
   "profile",
   "skills",
   "spells",
+  "abilities",
+  "protection",
+  "money",
+  "rest",
 ] as const;

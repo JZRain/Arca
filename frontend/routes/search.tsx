@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { Chip } from "@frontend/components/atoms/Chip";
@@ -13,6 +14,9 @@ import {
   creatableContainerTypes,
 } from "@backend/lib/permissions";
 import { currentPrincipal } from "@backend/lib/session";
+import { containerPath } from "@backend/lib/paths";
+
+export const metadata: Metadata = { title: "Search" };
 
 /**
  * Search everything — the sidebar's search box.
@@ -57,11 +61,11 @@ export default async function SearchPage({
       campaignName={principal.campaignName ?? CAMPAIGN_NAME}
       newContainerHref={
         writable && creatableContainerTypes(principal).length > 0
-          ? `/c/${writable.id}?dialog=new-container`
+          ? `${containerPath(writable)}?dialog=new-container`
           : undefined
       }
       newDatabaseHref={
-        writable && canCreateItem(principal) ? `/c/${writable.id}?dialog=add` : undefined
+        writable && canCreateItem(principal) ? `${containerPath(writable)}?dialog=add` : undefined
       }
       searchAction="/search"
       query={query}

@@ -18,7 +18,12 @@ import {
   sheetFromProperties,
   sheetToProperties,
   skillState,
+  skillLevel,
   skillValue,
+  advancementTarget,
+  Profile,
+  castCost,
+  preparedSpellLimit,
 } from "./character";
 
 /**
@@ -80,6 +85,12 @@ describe("movement", () => {
     expect(movement("elf", 16)).toBe(14);
     expect(movement("halfling", 12)).toBe(8);
     expect(movement("wolfkin", 10)).toBe(12);
+  });
+
+  it("reads a typed kin by label as well as by key, and a homebrew one as human", () => {
+    expect(movement("Wolfkin", 10)).toBe(12);
+    expect(movement("  ELF ", 16)).toBe(14);
+    expect(movement("Goblin", 10)).toBe(10);
   });
 
   it("steps down as well as up", () => {
@@ -158,6 +169,7 @@ describe("skills", () => {
     expect(skillState({}, "Swimming")).toEqual({
       trained: false,
       marked: false,
+      advances: 0,
     });
   });
 
@@ -229,6 +241,41 @@ describe("reading a stored sheet", () => {
 
     expect(sheetFromProperties(sheetToProperties(original))).toEqual(original);
   });
+
+  it("reads a sheet stored before abilities, protection, money and rest existed", () => {
+    const legacy = sheetToProperties(emptySheet());
+    delete legacy.abilities;
+    delete legacy.protection;
+    delete legacy.money;
+    delete legacy.rest;
+    legacy.attributes = { STR: 14, CON: 12, AGL: 10, INT: 10, WIL: 10, CHA: 10 };
+
+    const sheet = sheetFromProperties(legacy);
+    expect(sheet.attributes.STR).toBe(14);
+    expect(sheet.abilities).toEqual([]);
+    expect(sheet.protection.armour).toEqual({ name: "", rating: 0, banes: "" });
+    expect(sheet.money).toEqual({ gold: 0, silver: 0, copper: 0 });
+    expect(sheet.rest).toEqual({ round: false, stretch: false });
+  });
+
+  it("drops only a malformed new section, keeping the rest", () => {
+    const sheet = sheetFromProperties({
+      ...sheetToProperties(emptySheet()),
+      money: { gold: -5, silver: "lots", copper: 1 },
+      protection: { armour: { name: "Chainmail", rating: 4, banes: "Sneaking" }, helmet: { name: "", rating: 0, banes: "" } },
+    });
+    expect(sheet.money).toEqual({ gold: 0, silver: 0, copper: 0 });
+    expect(sheet.protection.armour.rating).toBe(4);
+  });
+
+  it("round-trips abilities, protection, money and rest", () => {
+    const original = emptySheet();
+    original.abilities = [{ id: "a1", name: "Berserker", wp: 3, notes: "" }];
+    original.protection.helmet = { name: "Open helmet", rating: 1, banes: "" };
+    original.money = { gold: 2, silver: 15, copper: 40 };
+    original.rest = { round: true, stretch: false };
+    expect(sheetFromProperties(sheetToProperties(original))).toEqual(original);
+  });
 });
 
 describe("derive", () => {
@@ -247,5 +294,49 @@ describe("derive", () => {
       castsSpells: false,
       trainedSkills: 1,
     });
+  });
+});
+
+describe("skill levels and advancement", () => {
+  const trained = { trained: true, marked: true, advances: 0 };
+
+  it("adds advances to the starting value, within 1–18", () => {
+    expect(skillLevel(16, trained)).toBe(14);
+    expect(skillLevel(16, { ...trained, advances: 3 })).toBe(17);
+    expect(skillLevel(16, { ...trained, advances: 9 })).toBe(18);
+    expect(skillLevel(3, { trained: false, marked: false, advances: -9 })).toBe(1);
+    // A sheet saved before advances existed.
+    expect(skillLevel(16, { trained: true, marked: false })).toBe(14);
+  });
+
+  it("needs a roll higher than the level, and none once at 18", () => {
+    expect(advancementTarget(14)).toBe(14);
+    expect(advancementTarget(18)).toBeNull();
+});
+});
+
+describe("spells", () => {
+  it("prepares as many spells as the INT base chance", () => {
+    expect(preparedSpellLimit(14)).toBe(6);
+    expect(preparedSpellLimit(10)).toBe(5);
+  });
+
+  it("costs 1 WP for a trick, 2 per power level for a spell", () => {
+    expect(castCost(0, 1)).toBe(1);
+    expect(castCost(1, 1)).toBe(2);
+    expect(castCost(2, 3)).toBe(6);
+  });
+});
+
+describe("portrait link", () => {
+  const base = emptySheet().profile;
+  it("accepts an http(s) link or nothing", () => {
+    expect(Profile.safeParse({ ...base, portrait: "https://example.com/a.png" }).success).toBe(true);
+    expect(Profile.safeParse({ ...base, portrait: "" }).success).toBe(true);
+    expect(Profile.safeParse(base).success).toBe(true);
+  });
+  it("refuses anything else", () => {
+    expect(Profile.safeParse({ ...base, portrait: "javascript:alert(1)" }).success).toBe(false);
+    expect(Profile.safeParse({ ...base, portrait: "data:image/png;base64,AA" }).success).toBe(false);
   });
 });

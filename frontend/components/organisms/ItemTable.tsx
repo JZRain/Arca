@@ -17,6 +17,7 @@ import {
   type Sort,
   type SortColumn,
   itemWeight,
+  formatWeight,
 } from "@backend/domain/view";
 
 /**
@@ -33,7 +34,7 @@ import {
  */
 export function ItemTable({
   items: serverItems,
-  containerId,
+  basePath,
   sort,
   selectedId,
   canEdit,
@@ -41,7 +42,7 @@ export function ItemTable({
   query,
 }: {
   items: ItemView[];
-  containerId: string;
+  basePath: string;
   sort: Sort;
   selectedId?: string;
   canEdit: boolean;
@@ -64,7 +65,11 @@ export function ItemTable({
   // detail panel is open beside the table — and it already shows that item's
   // notes in full — so keeping the column there only squeezed the names down to
   // "Iron spikes (bund…". Extra stat columns push it out a breakpoint too.
-  const notesCell = selectedId
+  // And a column of nothing but dashes is not shown at all.
+  const anyNotes = items.some((item) => item.notes.trim() !== "");
+  const notesCell = !anyNotes
+    ? ""
+    : selectedId
     ? "2xl:table-cell"
     : extra.length > 0
       ? "xl:table-cell"
@@ -77,7 +82,7 @@ export function ItemTable({
         title={`No match for “${query.trim()}”`}
         body="Nothing here matches, including item tags and types."
         action={
-          <ButtonLink href={`/c/${containerId}`} variant="secondary" size="sm">
+          <ButtonLink href={`${basePath}`} variant="secondary" size="sm">
             Clear search
           </ButtonLink>
         }
@@ -89,7 +94,7 @@ export function ItemTable({
         action={
           canCreate ? (
             <ButtonLink
-              href={`/c/${containerId}?dialog=add`}
+              href={`${basePath}?dialog=add`}
               variant="primary"
               size="sm"
               icon="plus"
@@ -98,7 +103,7 @@ export function ItemTable({
             </ButtonLink>
           ) : canEdit ? (
             <ButtonLink
-              href={`/c/${containerId}?dialog=catalog`}
+              href={`${basePath}?dialog=catalog`}
               variant="primary"
               size="sm"
               icon="table"
@@ -118,7 +123,7 @@ export function ItemTable({
         {items.map((item) => (
           <li key={item.id}>
             <Link
-              href={rowHref(containerId, item.id, query)}
+              href={rowHref(basePath, item.id, query)}
               className={`block border-b border-border px-3 py-2 ${
                 item.id === selectedId ? "bg-surface2" : ""
               }`}
@@ -133,7 +138,7 @@ export function ItemTable({
               </div>
               <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                 <span className="font-mono tabular-nums">
-                  {itemWeight(item).toFixed(1)} kg
+                  {formatWeight(itemWeight(item))} kg
                 </span>
                 {item.value ? (
                   <>
@@ -169,15 +174,15 @@ export function ItemTable({
               column="name"
               label="Name"
               sort={sort}
-              containerId={containerId}
+              basePath={basePath}
               query={query}
-              className="px-3 md:px-4"
+              className="min-w-44 px-3 md:px-4"
             />
             <SortableHeader
               column="qty"
               label="Qty"
               sort={sort}
-              containerId={containerId}
+              basePath={basePath}
               query={query}
               numeric
               className="w-16 px-3"
@@ -186,7 +191,7 @@ export function ItemTable({
               column="weight"
               label="Wt"
               sort={sort}
-              containerId={containerId}
+              basePath={basePath}
               query={query}
               numeric
               className="w-20 px-3"
@@ -195,7 +200,7 @@ export function ItemTable({
               column="value"
               label="Value"
               sort={sort}
-              containerId={containerId}
+              basePath={basePath}
               query={query}
               numeric
               className="hidden w-20 px-3 md:table-cell"
@@ -254,9 +259,13 @@ export function ItemTable({
                   selected ? "bg-surface2" : "hover:bg-surface"
                 }`}
               >
-                <td className="max-w-0 px-3 md:px-4">
+                {/* `max-w-0` lets a long name truncate instead of widening the
+                    table; `min-w-44` stops a wide text column (a weapon's
+                    Effect) squeezing every name down to its first letters. */}
+                <td className="min-w-44 max-w-0 px-3 md:px-4">
                   <Link
-                    href={rowHref(containerId, item.id, query)}
+                    href={rowHref(basePath, item.id, query)}
+                    title={item.name}
                     className="flex items-center gap-2"
                   >
                     {selected ? (
@@ -281,7 +290,7 @@ export function ItemTable({
                   {item.qty}
                 </td>
                 <td className="px-3 text-right font-mono text-base tabular-nums text-text">
-                  {item.weight.toFixed(1)}
+                  {formatWeight(item.weight)}
                 </td>
                 <td className="hidden whitespace-nowrap px-3 text-right font-mono text-base tabular-nums text-text md:table-cell">
                   <Value value={item.value} />
@@ -318,7 +327,7 @@ export function ItemTable({
                 </td>
                 <td className="hidden px-2 text-right lg:table-cell">
                   <Link
-                    href={rowHref(containerId, item.id, query)}
+                    href={rowHref(basePath, item.id, query)}
                     className={`grid h-7 w-7 place-items-center rounded-md text-muted hover:bg-surface3 hover:text-text focus-visible:opacity-100 group-hover:opacity-100 ${
                       selected ? "opacity-100" : "opacity-0"
                     }`}
@@ -372,10 +381,10 @@ function Tags({ tags }: { tags: readonly string[] }) {
   );
 }
 
-function rowHref(containerId: string, itemId: string, query: string): string {
+function rowHref(basePath: string, itemId: string, query: string): string {
   const params = new URLSearchParams({ item: itemId });
   if (query.trim() !== "") params.set("q", query);
-  return `/c/${containerId}?${params.toString()}`;
+  return `${basePath}?${params.toString()}`;
 }
 
 /**
@@ -387,7 +396,7 @@ function SortableHeader({
   column,
   label,
   sort,
-  containerId,
+  basePath,
   query,
   numeric,
   className = "",
@@ -395,7 +404,7 @@ function SortableHeader({
   column: SortColumn;
   label: string;
   sort: Sort;
-  containerId: string;
+  basePath: string;
   query: string;
   numeric?: boolean;
   className?: string;
@@ -415,7 +424,7 @@ function SortableHeader({
       className={`py-2.5 text-xs font-semibold uppercase tracking-wide text-muted ${className}`}
     >
       <Link
-        href={`/c/${containerId}?${params.toString()}`}
+        href={`${basePath}?${params.toString()}`}
         className={`flex items-center gap-1 hover:text-text ${
           numeric ? "justify-end" : ""
         }`}

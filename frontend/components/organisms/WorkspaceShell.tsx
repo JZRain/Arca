@@ -7,6 +7,8 @@ import { Sidebar } from "@frontend/components/organisms/Sidebar";
 import { TopBar } from "@frontend/components/organisms/TopBar";
 import type { DatabaseSummary } from "@backend/domain/database";
 import type { ContainerView, Principal } from "@backend/domain/view";
+import { ChangelogBanner } from "@frontend/components/molecules/ChangelogBanner";
+import { TaleSpireCampaignSync } from "@frontend/components/molecules/TaleSpireCampaignSync";
 
 /**
  * The chrome every inside-the-app screen shares — Wireframe.png frame 1.
@@ -41,6 +43,7 @@ export function WorkspaceShell({
   quickAccess,
   actions,
   aside,
+  party,
   catalogOpen,
   children,
 }: {
@@ -83,12 +86,15 @@ export function WorkspaceShell({
    *  so the content scrolls and the panel scrolls independently, which is the
    *  behaviour the docked detail panel has always had. */
   aside?: React.ReactNode;
+  /** Party members' characters, for the sidebar's read-only Party list. */
+  party?: { id: string; name: string; ref: string }[];
   children: React.ReactNode;
 }) {
   const nav = (
     <Sidebar
       containers={containers}
       databases={databases}
+      party={party}
       principal={principal}
       selectedId={selectedId}
       selectedDatabase={selectedDatabase}
@@ -117,6 +123,8 @@ export function WorkspaceShell({
 
   return (
     <div className="flex h-screen flex-col bg-bg">
+      <ChangelogBanner />
+      <TaleSpireCampaignSync />
       <TopBar
         principal={principal}
         drawerHref={navOpen ? undefined : drawerHref}
@@ -216,7 +224,10 @@ export function WorkspaceShell({
               href={railHref}
               className="hidden h-7 w-7 md:grid"
             />
-            <QuickAccess current={quickAccess} />
+            <QuickAccess
+              current={quickAccess}
+              owner={`${principal.userId}:${principal.campaignId ?? ""}`}
+            />
 
             {actions ? (
               <div className="ml-auto flex shrink-0 items-center gap-1">
