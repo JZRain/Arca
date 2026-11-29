@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
-import { createCommentAction } from "@backend/actions/comments";
+import { createCommentAction, deleteCommentAction } from "@backend/actions/comments";
 import { Button } from "@frontend/components/atoms/Button";
 
 /**
@@ -16,12 +16,15 @@ import { Button } from "@frontend/components/atoms/Button";
  */
 export function CommentComposer({
   containerId,
+  itemId,
   parentId = null,
   placeholder = "Add a comment…",
   autoFocus = false,
   onDone,
 }: {
   containerId: string;
+  /** The item this thread belongs to. */
+  itemId: string;
   parentId?: string | null;
   placeholder?: string;
   autoFocus?: boolean;
@@ -52,6 +55,7 @@ export function CommentComposer({
       className="flex flex-col gap-2"
     >
       <input type="hidden" name="containerId" value={containerId} />
+      <input type="hidden" name="itemId" value={itemId} />
       {parentId ? (
         <input type="hidden" name="parentId" value={parentId} />
       ) : null}
@@ -101,10 +105,12 @@ export function CommentComposer({
  *  composer, so an unopened thread costs one line rather than a form each. */
 export function ReplyToggle({
   containerId,
+  itemId,
   parentId,
   authorName,
 }: {
   containerId: string;
+  itemId: string;
   parentId: string;
   authorName: string;
 }) {
@@ -126,11 +132,82 @@ export function ReplyToggle({
     <div className="mt-2">
       <CommentComposer
         containerId={containerId}
+        itemId={itemId}
         parentId={parentId}
         placeholder={`Reply to ${authorName}…`}
         autoFocus
         onDone={() => setOpen(false)}
       />
     </div>
+  );
+}
+
+/** Delete for the comment's author or the GM. Asks once first — a top-level
+ *  comment takes its replies with it, and none of it can be brought back. */
+export function DeleteCommentButton({
+  commentId,
+  hasReplies,
+}: {
+  commentId: string;
+  /** True on a top-level comment, whose replies go with it. */
+  hasReplies: boolean;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+  const router = useRouter();
+
+  const remove = () =>
+    startTransition(async () => {
+      setError(null);
+      const formData = new FormData();
+      formData.set("commentId", commentId);
+      const result = await deleteCommentAction(formData);
+      if (!result.ok) {
+        setError(result.error ?? "Could not delete that.");
+        return;
+      }
+      router.refresh();
+    });
+
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        className="ml-auto text-xs font-medium text-muted hover:text-danger"
+      >
+        Delete<span className="sr-only"> comment</span>
+      </button>
+    );
+  }
+
+  return (
+    <span className="ml-auto flex items-center gap-2 text-xs">
+      <span className="text-muted">
+        {hasReplies ? "Delete with its replies?" : "Delete?"}
+      </span>
+      <button
+        type="button"
+        onClick={remove}
+        disabled={pending}
+        className="font-medium text-danger hover:underline disabled:opacity-60"
+      >
+        {pending ? "Deleting…" : "Yes, delete"}
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirming(false)}
+        disabled={pending}
+        className="font-medium text-muted hover:text-text"
+      >
+        Keep
+      </button>
+      {error ? (
+        <span role="alert" className="text-danger">
+          {error}
+        </span>
+      ) : null}
+    </span>
   );
 }

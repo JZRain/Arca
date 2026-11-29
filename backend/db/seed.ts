@@ -254,6 +254,7 @@ async function main(): Promise<void> {
     SEED_COMMENTS.map((c) => ({
       id: c.id,
       containerId: c.containerId,
+      itemId: c.itemId,
       authorId: c.authorId,
       content: c.content,
       parentId: c.parentId,

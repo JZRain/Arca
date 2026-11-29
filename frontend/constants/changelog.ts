@@ -18,6 +18,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: "2026-11-29-item-comments",
+    date: "2026-11-29",
+    title: "Comments belong to their item",
+    changes: [
+      "Each item has its own comments — no more seeing the whole container's thread on every item.",
+      "Delete your own comments (the GM can delete any). Deleting a comment removes its replies too.",
+    ],
+  },
+  {
     id: "2026-11-19-table-feedback",
     date: "2026-11-19",
     title: "Party sheets, spells, tabs and a boon/bane scale",

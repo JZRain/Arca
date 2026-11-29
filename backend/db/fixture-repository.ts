@@ -213,6 +213,8 @@ function seededStore(): Store {
       return {
         id: c.id,
         containerId: c.containerId as ContainerView["id"],
+        itemId: c.itemId,
+        authorId: c.authorId,
         authorName: author?.displayName ?? "Unknown",
         authorEmail: author?.email ?? "unknown@arca.invalid",
         authorRole: author?.role ?? "player",
@@ -668,10 +670,13 @@ export const fixtureRepository: ArcaRepository = {
     return stripInternal(item);
   },
 
-  async listComments(principal, containerId) {
+  async listComments(principal, containerId, itemId) {
     assertCanRead(principal, findContainer(containerId));
+    // The item must be in the container that was checked (see Postgres).
+    const item = store().items.find((i) => i.id === itemId && i.archivedAt === null);
+    if (!item || item.containerId !== containerId) return [];
     return store()
-      .comments.filter((c) => c.containerId === containerId)
+      .comments.filter((c) => c.itemId === itemId)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   },
 
@@ -679,13 +684,16 @@ export const fixtureRepository: ArcaRepository = {
     // Read, not write — see the note on the interface. A player may discuss a
     // revealed world container they cannot touch.
     assertCanRead(principal, findContainer(input.containerId));
+    if (findItem(input.itemId).containerId !== input.containerId) {
+      throw new NotFoundError("That item is no longer here.");
+    }
 
     // One level, enforced the same way the Postgres backend does it: a reply to
     // a reply is re-pointed at that reply's parent.
     let parentId = input.parentId;
     if (parentId) {
       const parent = store().comments.find(
-        (c) => c.id === parentId && c.containerId === input.containerId,
+        (c) => c.id === parentId && c.itemId === input.itemId,
       );
       parentId = parent ? (parent.parentId ?? parent.id) : null;
     }
@@ -693,6 +701,8 @@ export const fixtureRepository: ArcaRepository = {
     const comment: CommentView = {
       id: randomUUID(),
       containerId: input.containerId,
+      itemId: input.itemId,
+      authorId: principal.userId,
       authorName: principal.displayName,
       authorEmail: principal.email,
       authorRole: principal.role,
@@ -702,6 +712,18 @@ export const fixtureRepository: ArcaRepository = {
     };
     store().comments.push(comment);
     return comment;
+  },
+
+  async deleteComment(principal, commentId) {
+    const comment = store().comments.find((c) => c.id === commentId);
+    if (!comment) throw new NotFoundError("That comment is already gone.");
+    findContainer(comment.containerId);
+    if (comment.authorId !== principal.userId && principal.role !== "gm") {
+      throw new PermissionError("Only the person who wrote it, or the GM, can delete a comment.");
+    }
+    store().comments = store().comments.filter(
+      (c) => c.id !== commentId && c.parentId !== commentId,
+    );
   },
 
   async createItem(principal, input: CreateItemInput) {

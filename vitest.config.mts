@@ -9,6 +9,9 @@ export default defineConfig({
     // contract. `frontend/` is covered by the Playwright suite in `e2e/`
     // instead — those need a browser, and this config runs in node.
     include: ["backend/**/*.test.ts"],
+    // The Postgres suites each reseed one shared test database, so with it
+    // enabled the files run one at a time instead of racing each other.
+    fileParallelism: !process.env.ARCA_TEST_DATABASE_URL,
   },
   resolve: {
     alias: {

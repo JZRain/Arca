@@ -188,6 +188,11 @@ export function sameStack(
 export const CommentView = z.object({
   id: z.string(),
   containerId: ContainerId,
+  /** The item it is about; null only on comments from before comments were
+   *  per item. */
+  itemId: z.string().nullable(),
+  /** Who wrote it — the author (and the GM) may delete it. */
+  authorId: z.string(),
   authorName: z.string(),
   /** Shown as the attribution on the comment card, per Wireframe.png. Stored
    *  as an id on the row and resolved here, so renaming or re-addressing a
@@ -434,6 +439,9 @@ export type UpdateContainerInput = z.infer<typeof UpdateContainerInput>;
  */
 export const CreateCommentInput = z.object({
   containerId: ContainerId,
+  // Each item has its own thread. Items copied from the catalogue are still
+  // separate objects, so two ropes in one wagon each get their own comments.
+  itemId: z.string().uuid("Pick an item to comment on."),
   content: z
     .string()
     .trim()
@@ -449,6 +457,13 @@ export const CreateCommentInput = z.object({
     .default(null),
 });
 export type CreateCommentInput = z.infer<typeof CreateCommentInput>;
+
+/** Removing a comment: its author or the GM. A top-level comment takes its
+ *  replies with it. */
+export const DeleteCommentInput = z.object({
+  commentId: z.string().uuid("That comment does not exist."),
+});
+export type DeleteCommentInput = z.infer<typeof DeleteCommentInput>;
 
 /**
  * The headline operation. `qty` is how much of the stack moves — a partial move

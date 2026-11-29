@@ -196,9 +196,12 @@ export interface ArcaRepository {
 
   getItem(principal: Principal, itemId: string): Promise<ItemView | null>;
 
+  /** One item's thread. The item must be in this container right now; its
+   *  comments follow it when it moves. */
   listComments(
     principal: Principal,
     containerId: string,
+    itemId: string,
   ): Promise<CommentView[]>;
 
   /**
@@ -214,6 +217,10 @@ export interface ArcaRepository {
     principal: Principal,
     input: CreateCommentInput,
   ): Promise<CommentView>;
+
+  /** Remove a comment and, for a top-level one, its replies. Only its author
+   *  or the GM may. */
+  deleteComment(principal: Principal, commentId: string): Promise<void>;
 
   createItem(principal: Principal, input: CreateItemInput): Promise<ItemView>;
 

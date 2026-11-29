@@ -15,7 +15,7 @@
  * the table owner, and Postgres exempts owners from RLS. See the header of that
  * migration for the two steps that activate it (phase 1).
  */
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { sheetFromProperties } from "@backend/domain/character";
 import {
@@ -1210,13 +1210,19 @@ export const postgresRepository: ArcaRepository = {
     return item ?? null;
   },
 
-  async listComments(principal, containerId) {
-    assertCanRead(principal, await requireContainer(containerId));
+  async listComments(principal, containerId, itemId) {
+    const container = await requireContainer(containerId);
+    assertCanRead(principal, container);
+    // The item has to be in the container that was checked, or reading one
+    // container would open any item's thread.
+    if ((await containerOf(itemId)).id !== container.id) return [];
 
     const rows = await db()
       .select({
         id: comments.id,
         containerId: comments.containerId,
+        itemId: comments.itemId,
+        authorId: comments.authorId,
         content: comments.content,
         parentId: comments.parentId,
         createdAt: comments.createdAt,
@@ -1233,13 +1239,16 @@ export const postgresRepository: ArcaRepository = {
           eq(campaignMembers.campaignId, campaignId()),
         ),
       )
-      .where(eq(comments.containerId, containerId));
+      // By item, not container: an item's comments follow it when it moves.
+      .where(eq(comments.itemId, itemId));
 
     return rows
       .map(
         (r): CommentView => ({
           id: r.id,
           containerId: r.containerId as CommentView["containerId"],
+          itemId: r.itemId,
+          authorId: r.authorId,
           authorName: r.authorName,
           authorEmail: r.authorEmail,
           authorRole: r.authorRole ?? "player",
@@ -1253,6 +1262,9 @@ export const postgresRepository: ArcaRepository = {
 
   async createComment(principal, input) {
     assertCanRead(principal, await requireContainer(input.containerId));
+    if ((await containerOf(input.itemId)).id !== input.containerId) {
+      throw new NotFoundError("That item is no longer here.");
+    }
 
     // One level of threading: a reply to a reply is re-pointed at that reply's
     // own parent, so the thread cannot grow a third level regardless of what
@@ -1263,10 +1275,10 @@ export const postgresRepository: ArcaRepository = {
         .select({ id: comments.id, parentId: comments.parentId })
         .from(comments)
         .where(
-          and(eq(comments.id, parentId), eq(comments.containerId, input.containerId)),
+          and(eq(comments.id, parentId), eq(comments.itemId, input.itemId)),
         )
         .limit(1);
-      // A parent in a different container, or none at all, becomes a top-level
+      // A parent on a different item, or none at all, becomes a top-level
       // comment rather than an error — the comment is still worth keeping.
       parentId = parent[0] ? (parent[0].parentId ?? parent[0].id) : null;
     }
@@ -1275,6 +1287,7 @@ export const postgresRepository: ArcaRepository = {
       .insert(comments)
       .values({
         containerId: input.containerId,
+        itemId: input.itemId,
         authorId: principal.userId,
         content: input.content,
         parentId,
@@ -1290,6 +1303,8 @@ export const postgresRepository: ArcaRepository = {
     return {
       id: row.id,
       containerId: input.containerId,
+      itemId: input.itemId,
+      authorId: principal.userId,
       authorName: principal.displayName,
       authorEmail: principal.email,
       authorRole: principal.role,
@@ -1297,6 +1312,26 @@ export const postgresRepository: ArcaRepository = {
       parentId,
       createdAt: row.createdAt,
     };
+  },
+
+  async deleteComment(principal, commentId) {
+    const found = await db()
+      .select({ containerId: comments.containerId, authorId: comments.authorId })
+      .from(comments)
+      .where(eq(comments.id, commentId))
+      .limit(1);
+    const row = found[0];
+    if (!row) throw new NotFoundError("That comment is already gone.");
+    // Also keeps campaigns apart: a container from another campaign is not found.
+    await requireContainer(row.containerId);
+    if (row.authorId !== principal.userId && principal.role !== "gm") {
+      throw new PermissionError("Only the person who wrote it, or the GM, can delete a comment.");
+    }
+
+    // Replies go with their top-level comment; threads are one level deep.
+    await db()
+      .delete(comments)
+      .where(or(eq(comments.id, commentId), eq(comments.parentId, commentId)));
   },
 
   async createItem(principal, input: CreateItemInput) {

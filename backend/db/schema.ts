@@ -500,13 +500,19 @@ export const comments = pgTable(
     authorId: uuid("author_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    /** The item this comment is about. Null only on comments written before
+     *  comments were per item, when the whole container shared one thread. */
+    itemId: uuid("item_id").references(() => objects.id, { onDelete: "cascade" }),
     content: text("content").notNull(),
     parentId: uuid("parent_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
-  (t) => [index("comments_container_idx").on(t.containerId)],
+  (t) => [
+    index("comments_container_idx").on(t.containerId),
+    index("comments_item_idx").on(t.itemId),
+  ],
 );
 
 /* ------------------------------------------------------------------ *

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { repository } from "@backend/db";
 import { ConflictError, NotFoundError } from "@backend/db/repository";
-import { CreateCommentInput } from "@backend/domain/view";
+import { CreateCommentInput, DeleteCommentInput } from "@backend/domain/view";
 import { PermissionError } from "@backend/lib/permissions";
 import { requirePrincipal } from "@backend/lib/session";
 
@@ -26,6 +26,7 @@ export async function createCommentAction(
     const principal = await requirePrincipal();
     const parsed = CreateCommentInput.safeParse({
       containerId: formData.get("containerId"),
+      itemId: formData.get("itemId"),
       content: formData.get("content"),
       parentId: formData.get("parentId") || null,
     });
@@ -48,5 +49,31 @@ export async function createCommentAction(
     }
     console.error("[arca] comment failed", error);
     return { ok: false, error: "Could not post that. Nothing was saved." };
+  }
+}
+
+/** Deleting a comment — its author or the GM. A top-level comment takes its
+ *  replies with it. */
+export async function deleteCommentAction(
+  formData: FormData,
+): Promise<ActionResult> {
+  try {
+    const principal = await requirePrincipal();
+    const parsed = DeleteCommentInput.safeParse({
+      commentId: formData.get("commentId"),
+    });
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Nothing to delete." };
+    }
+
+    await repository().deleteComment(principal, parsed.data.commentId);
+    revalidatePath("/c/[containerId]", "page");
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof PermissionError || error instanceof NotFoundError) {
+      return { ok: false, error: error.message };
+    }
+    console.error("[arca] comment delete failed", error);
+    return { ok: false, error: "Could not delete that. Nothing changed." };
   }
 }

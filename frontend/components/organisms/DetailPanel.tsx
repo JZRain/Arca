@@ -7,6 +7,7 @@ import { ButtonLink } from "@frontend/components/atoms/Button";
 import { ArchiveItemButton } from "@frontend/components/organisms/ArchiveItemButton";
 import {
   CommentComposer,
+  DeleteCommentButton,
   ReplyToggle,
 } from "@frontend/components/organisms/CommentComposer";
 import type { CommentView, ContainerView, ItemView } from "@backend/domain/view";
@@ -30,12 +31,16 @@ export function DetailPanel({
   item,
   container,
   comments,
+  viewer,
   canEdit,
   query,
 }: {
   item: ItemView;
   container: ContainerView;
+  /** This item's own thread. */
   comments: CommentView[];
+  /** Who is looking: authors and the GM get a Delete on a comment. */
+  viewer: { userId: string; isGm: boolean };
   canEdit: boolean;
   query: string;
 }) {
@@ -205,9 +210,10 @@ export function DetailPanel({
                 key={comment.id}
                 className="rounded-md border border-border bg-surface2 p-3"
               >
-                <CommentBody comment={comment} />
+                <CommentBody comment={comment} viewer={viewer} />
                 <ReplyToggle
                   containerId={container.id}
+                  itemId={item.id}
                   parentId={comment.id}
                   authorName={comment.authorName}
                 />
@@ -219,7 +225,7 @@ export function DetailPanel({
                         key={reply.id}
                         className="ml-3 border-l-2 border-border bg-surface2 pl-3"
                       >
-                        <CommentBody comment={reply} />
+                        <CommentBody comment={reply} viewer={viewer} />
                       </li>
                     ))}
                   </ul>
@@ -233,14 +239,21 @@ export function DetailPanel({
             revealed world container can discuss it even though they cannot
             take from it (SCOPE.md M12, and the note on the repository). */}
         <div className="mt-4 border-t border-border pt-4">
-          <CommentComposer containerId={container.id} />
+          <CommentComposer containerId={container.id} itemId={item.id} />
         </div>
       </section>
     </>
   );
 }
 
-function CommentBody({ comment }: { comment: CommentView }) {
+function CommentBody({
+  comment,
+  viewer,
+}: {
+  comment: CommentView;
+  viewer: { userId: string; isGm: boolean };
+}) {
+  const canDelete = viewer.isGm || viewer.userId === comment.authorId;
   return (
     <>
       {/* Attributed to the address, per Wireframe.png. The display name is
@@ -259,6 +272,12 @@ function CommentBody({ comment }: { comment: CommentView }) {
         <span className="text-xs text-faint">
           {relativeTime(comment.createdAt)}
         </span>
+        {canDelete ? (
+          <DeleteCommentButton
+            commentId={comment.id}
+            hasReplies={comment.parentId === null}
+          />
+        ) : null}
       </div>
       {/* `whitespace-pre-line` so a player's line breaks survive; the content
           is still plain text, never markup. */}

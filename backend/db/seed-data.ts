@@ -51,6 +51,8 @@ export interface SeedItem {
 export interface SeedComment {
   id: string;
   containerId: string;
+  /** The item the comment is about. */
+  itemId: string;
   authorId: string;
   content: string;
   parentId: string | null;
@@ -706,6 +708,7 @@ export const SEED_COMMENTS: SeedComment[] = [
   {
     id: "00000000-0000-4000-8000-000000000401",
     containerId: PARTY_WAGON_ID,
+    itemId: i("001"),
     authorId: MILO_ID,
     content: "Cut 2 m off the rope for the barrow. Adjusted the length.",
     parentId: null,
@@ -714,6 +717,7 @@ export const SEED_COMMENTS: SeedComment[] = [
   {
     id: "00000000-0000-4000-8000-000000000402",
     containerId: PARTY_WAGON_ID,
+    itemId: i("001"),
     authorId: GM_ID,
     content: "Noted. It is 8 m now for encumbrance.",
     parentId: "00000000-0000-4000-8000-000000000401",

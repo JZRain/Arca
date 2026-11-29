@@ -121,6 +121,7 @@ describe("CreateCommentInput (M12)", () => {
   it("defaults parentId to null, making a bare post top-level", () => {
     const parsed = CreateCommentInput.parse({
       containerId: "11111111-1111-4111-8111-111111111111",
+      itemId: "22222222-2222-4222-8222-222222222222",
       content: "Found a rune on the lid.",
     });
     expect(parsed.parentId).toBeNull();
@@ -129,6 +130,7 @@ describe("CreateCommentInput (M12)", () => {
   it("rejects whitespace-only content", () => {
     const parsed = CreateCommentInput.safeParse({
       containerId: "11111111-1111-4111-8111-111111111111",
+      itemId: "22222222-2222-4222-8222-222222222222",
       content: "   ",
     });
     expect(parsed.success).toBe(false);
@@ -137,6 +139,7 @@ describe("CreateCommentInput (M12)", () => {
   it("trims content so a stray newline is not stored as a comment", () => {
     const parsed = CreateCommentInput.parse({
       containerId: "11111111-1111-4111-8111-111111111111",
+      itemId: "22222222-2222-4222-8222-222222222222",
       content: "  careful  ",
     });
     expect(parsed.content).toBe("careful");
@@ -145,6 +148,7 @@ describe("CreateCommentInput (M12)", () => {
   it("refuses a parent id that is not an id, before it reaches the database", () => {
     const parsed = CreateCommentInput.safeParse({
       containerId: "11111111-1111-4111-8111-111111111111",
+      itemId: "22222222-2222-4222-8222-222222222222",
       content: "hi",
       parentId: "not-a-uuid",
     });

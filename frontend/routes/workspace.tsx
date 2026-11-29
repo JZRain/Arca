@@ -125,9 +125,8 @@ export default async function WorkspacePage({
     sp.dialog === "new-container" || sp.dialog === "edit-container";
   const shareOpen = sp.dialog === "share";
   const isGm = principal.role === "gm";
-  const [allItems, comments, databases, members, party] = await Promise.all([
+  const [allItems, databases, members, party] = await Promise.all([
     repo.listItems(principal, containerId),
-    repo.listComments(principal, containerId),
     // The Databases section of the sidebar. Derived from the types on objects
     // this principal can reach, so it is a per-viewer list by construction —
     // see `backend/domain/database.ts`.
@@ -186,6 +185,10 @@ export default async function WorkspacePage({
   const selected = sp.item
     ? (allItems.find((i) => i.id === sp.item) ?? null)
     : null;
+  // Only the open item's thread: each item has its own comments.
+  const comments = selected
+    ? await repo.listComments(principal, containerId, selected.id)
+    : [];
   const editable = canWrite(principal, container);
 
   const closeHref = `${here}${
@@ -263,6 +266,7 @@ export default async function WorkspacePage({
         item={selected}
         container={container}
         comments={comments}
+        viewer={{ userId: principal.userId, isGm }}
         canEdit={editable}
         query={query}
       />
