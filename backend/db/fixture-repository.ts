@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 
 import { normaliseStats } from "@backend/domain/item-fields";
+import { BUILT_IN_SCHOOLS, type LibrarySpell } from "@backend/domain/spells";
 import {
   campaignId,
   campaignOf,
@@ -56,6 +57,7 @@ import {
   assertCanManageCatalog,
   assertCanManageContainer,
   assertCanManageRoster,
+  assertCanManageSpells,
   assertCanMove,
   assertCanRead,
   assertCanRetireContainer,
@@ -137,12 +139,23 @@ interface Store {
    * nothing joins to is the in-memory shape of that.
    */
   catalog: (Omit<CatalogItemView, "copies"> & { archivedAt: Date | null })[];
+  /** The spell library: the campaign's own schools, and its spells. */
+  schools: string[];
+  spells: LibrarySpell[];
 }
 
 const STORE_KEY = Symbol.for("arca.fixture.world");
 
 function emptyStore(): Store {
-  return { containers: [], items: [], comments: [], characters: {}, catalog: [] };
+  return {
+    containers: [],
+    items: [],
+    comments: [],
+    characters: {},
+    catalog: [],
+    schools: [],
+    spells: [],
+  };
 }
 
 function freshWorld(): World {
@@ -171,6 +184,9 @@ function freshWorld(): World {
 function seededStore(): Store {
   const now = new Date();
   return {
+    // The demo ships no spell text: a library is each table's own to fill.
+    schools: [],
+    spells: [],
     containers: SEED_CONTAINERS.map((c) => ({
       id: c.id as ContainerView["id"],
       name: c.name,
@@ -1122,6 +1138,56 @@ export const fixtureRepository: ArcaRepository = {
         world().memberships.some((m) => m.userId === a.userId),
     );
     return { ok: true, campaignName: campaign.name };
+  },
+
+  async listMagicSchools() {
+    return [...store().schools].sort((a, b) => a.localeCompare(b));
+  },
+
+  async addMagicSchool(principal, name) {
+    assertCanManageSpells(principal);
+    const wanted = name.trim();
+    if (BUILT_IN_SCHOOLS.some((b) => b.toLowerCase() === wanted.toLowerCase())) {
+      throw new ConflictError("That school is already on every sheet.");
+    }
+    if (store().schools.includes(wanted)) {
+      throw new ConflictError("There is already a school by that name.");
+    }
+    store().schools.push(wanted);
+  },
+
+  async removeMagicSchool(principal, name) {
+    assertCanManageSpells(principal);
+    store().schools = store().schools.filter((s) => s !== name);
+  },
+
+  async listLibrarySpells() {
+    return [...store().spells].sort(
+      (a, b) =>
+        a.school.localeCompare(b.school) || a.rank - b.rank || a.name.localeCompare(b.name),
+    );
+  },
+
+  async createLibrarySpells(principal, inputs) {
+    assertCanManageSpells(principal);
+    store().spells.push(...inputs.map((input) => ({ ...input, id: randomUUID() })));
+    return inputs.length;
+  },
+
+  async updateLibrarySpell(principal, input) {
+    assertCanManageSpells(principal);
+    const index = store().spells.findIndex((s) => s.id === input.id);
+    if (index < 0) throw new NotFoundError("That spell is no longer in the library.");
+    store().spells[index] = { ...input };
+  },
+
+  async deleteLibrarySpell(principal, spellId) {
+    assertCanManageSpells(principal);
+    const before = store().spells.length;
+    store().spells = store().spells.filter((s) => s.id !== spellId);
+    if (store().spells.length === before) {
+      throw new NotFoundError("That spell is no longer in the library.");
+    }
   },
 
   async resetMemberPassword(principal, userId) {

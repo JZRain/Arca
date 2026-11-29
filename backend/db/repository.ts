@@ -13,6 +13,11 @@
  * boundary SCOPE.md §10 R1 asks for around realtime, applied to storage.
  */
 import type {
+  LibrarySpell,
+  LibrarySpellInput,
+  UpdateLibrarySpellInput,
+} from "@backend/domain/spells";
+import type {
   AddFromCatalogInput,
   AddMemberInput,
   CampaignMembership,
@@ -365,6 +370,24 @@ export interface ArcaRepository {
    * in and its address could not be registered again.
    */
   deleteCampaign(principal: Principal, confirmName: string): Promise<DeleteCampaignOutcome>;
+
+  /**
+   * The spell library — the campaign's own schools of magic and spells.
+   * Everyone at the table reads it; only the GM changes it
+   * (PermissionError otherwise).
+   *
+   * `listMagicSchools`: the campaign's schools beyond the three built in, by
+   * name. `addMagicSchool` refuses (ConflictError) a name it already has,
+   * built in or not. `removeMagicSchool` leaves its spells where they are.
+   * `createLibrarySpells` adds one or many (an import) and returns how many.
+   */
+  listMagicSchools(principal: Principal): Promise<string[]>;
+  addMagicSchool(principal: Principal, name: string): Promise<void>;
+  removeMagicSchool(principal: Principal, name: string): Promise<void>;
+  listLibrarySpells(principal: Principal): Promise<LibrarySpell[]>;
+  createLibrarySpells(principal: Principal, inputs: LibrarySpellInput[]): Promise<number>;
+  updateLibrarySpell(principal: Principal, input: UpdateLibrarySpellInput): Promise<void>;
+  deleteLibrarySpell(principal: Principal, spellId: string): Promise<void>;
 
   /**
    * Take someone out of this campaign — the GM's. Their account and their

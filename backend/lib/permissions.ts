@@ -367,6 +367,14 @@ export function canManageCatalog(principal: Principal): boolean {
   return principal.role === "gm";
 }
 
+/** The spell library is the GM's, like the catalogue: the table reads it,
+ *  the GM writes it. */
+export function assertCanManageSpells(principal: Principal): void {
+  if (principal.role !== "gm") {
+    throw new PermissionError("Only the GM can change the spell library.");
+  }
+}
+
 export function assertCanManageCatalog(principal: Principal): void {
   if (!canManageCatalog(principal)) {
     throw new PermissionError(

@@ -63,6 +63,7 @@ export function Sidebar({
   /** True on the catalogue screen, so its row reads as current the way a
    *  container's does. */
   catalogOpen,
+  spellsOpen,
   /** Render the 48px icon rail instead of the full labelled list —
    *  `panel`-to-`md` width, where there is room to pin something but not to
    *  label it. */
@@ -89,6 +90,8 @@ export function Sidebar({
   newDatabaseHref?: string;
   campaignName: string;
   catalogOpen?: boolean;
+  /** True on the spell library, so its row reads as current. */
+  spellsOpen?: boolean;
   compact?: boolean;
   drawerHref?: string;
   expandLabel?: string;
@@ -234,6 +237,19 @@ export function Sidebar({
         >
           <Icon name="table" size={13} className="shrink-0" />
           Catalogue
+        </Link>
+        <Link
+          href="/spells"
+          aria-current={spellsOpen ? "page" : undefined}
+          className={[
+            "flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm",
+            spellsOpen
+              ? "border border-primary bg-primary-weak font-medium text-primary"
+              : "border border-border bg-surface2 text-muted hover:text-text",
+          ].join(" ")}
+        >
+          <Icon name="sun" size={13} className="shrink-0" />
+          Spell library
         </Link>
       </div>
 

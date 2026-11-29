@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useOptimistic, useState, useTransition } from "react";
+import { createContext, useContext, useMemo, useOptimistic, useState, useTransition } from "react";
 
 import {
   renameCharacterAction,
@@ -19,7 +19,9 @@ import {
   DEATH_ROLL_SLOTS,
   KINS,
   PROFESSIONS,
-  SKILLS,
+  type SkillDef,
+  castsSpells,
+  skillsFor,
   SKILL_KINDS,
   type SkillKind,
   type Spell,
@@ -36,6 +38,7 @@ import {
   preparedSpellLimit,
 } from "@backend/domain/character";
 import type { CharacterView } from "@backend/domain/view";
+import { type LibrarySpell, sheetNotesFor } from "@backend/domain/spells";
 import { Button } from "@frontend/components/atoms/Button";
 import { Icon } from "@frontend/components/atoms/Icon";
 import { IconButton } from "@frontend/components/atoms/IconButton";
@@ -97,8 +100,14 @@ export function CharacterSheet({
   canEdit,
   packItems = [],
   tab = "sheet",
+  magicSchools = [],
+  library = [],
 }: {
   character: CharacterView;
+  /** The campaign's own schools of magic — shown as magic skills. */
+  magicSchools?: readonly string[];
+  /** The campaign's spell library, to add spells from. */
+  library?: readonly LibrarySpell[];
   /** Which section is showing — the tabs above the sheet set it. */
   tab?: SheetTab;
   /** Names of what this character carries — the armour picker's choices. */
@@ -116,7 +125,8 @@ export function CharacterSheet({
   const [, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
-  const derived = derive(sheet);
+  const skillList = useMemo(() => skillsFor(magicSchools), [magicSchools]);
+  const canCast = castsSpells(sheet.skills, magicSchools);
 
   /**
    * Save one section. The optimistic apply and the action must be inside the
@@ -166,6 +176,7 @@ export function CharacterSheet({
   };
 
   return (
+    <SkillListContext.Provider value={skillList}>
     <div className="flex flex-col gap-4">
       <CheckToast
         rolled={lastRoll.rolled}
@@ -220,8 +231,8 @@ export function CharacterSheet({
       ) : null}
 
       {tab === "spells" ? (
-        derived.castsSpells ? (
-          <Spells sheet={sheet} canEdit={canEdit} onSave={save} />
+        canCast ? (
+          <Spells sheet={sheet} canEdit={canEdit} onSave={save} library={library} />
         ) : (
           <NoSpells />
         )
@@ -234,8 +245,13 @@ export function CharacterSheet({
         </section>
       ) : null}
     </div>
+    </SkillListContext.Provider>
   );
 }
+
+/** The skills this campaign's sheets show — the book's plus its own schools
+ *  of magic. Context rather than a prop through every skill component. */
+const SkillListContext = createContext<SkillDef[]>(skillsFor());
 
 export type SheetTab = "sheet" | "abilities" | "spells" | "dice";
 
@@ -822,6 +838,7 @@ function Skills({
       },
     });
 
+  const SKILLS = useContext(SkillListContext);
   const trainedCount = SKILLS.filter(
     (s) => skillState(sheet.skills, s.name).trained,
   ).length;
@@ -921,6 +938,7 @@ function Advancement({
   onSkill: (name: string, patch: SkillPatch) => void;
   onClose: () => void;
 }) {
+  const SKILLS = useContext(SkillListContext);
   return (
     <div
       id="advancement"
@@ -1007,6 +1025,7 @@ function SkillGroup({
   onSkill: (name: string, patch: SkillPatch) => void;
   checks: Checks;
 }) {
+  const SKILLS = useContext(SkillListContext);
   const rows = SKILLS.filter((s) => s.kind === kind).filter(
     (s) => !trainedOnly || skillState(sheet.skills, s.name).trained,
   );
@@ -1150,11 +1169,16 @@ function Spells({
   sheet,
   canEdit,
   onSave,
+  library = [],
 }: {
   sheet: CharacterSheetData;
   canEdit: boolean;
   onSave: (patch: Partial<CharacterSheetData>) => void;
+  /** The campaign's spell library, to add from. */
+  library?: readonly LibrarySpell[];
 }) {
+  /** The library spell picked in "Add from library", by id. */
+  const [pick, setPick] = useState("");
   // Read-only until the pencil, like heroic abilities.
   const [editingId, setEditingId] = useState<string | null>(null);
   /** The last cast, so its WP can be given back. */
@@ -1172,6 +1196,30 @@ function Spells({
     ]);
     setEditingId(id);
   };
+
+  /** Copy a library spell onto the sheet as an ordinary sheet spell. */
+  const addFromLibrary = () => {
+    const chosen = library.find((l) => l.id === pick);
+    if (!chosen) return;
+    const id =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `spell-${Date.now()}`;
+    setSpells([
+      ...sheet.spells,
+      {
+        id,
+        name: chosen.name,
+        rank: chosen.rank,
+        school: chosen.school,
+        notes: sheetNotesFor(chosen),
+        prepared: false,
+      },
+    ]);
+    setPick("");
+  };
+  const onSheet = new Set(sheet.spells.map((s) => `${s.school}::${s.name}`));
+  const librarySchools = [...new Set(library.map((l) => l.school))];
 
   const patch = (id: string, fields: Partial<Spell>) =>
     setSpells(sheet.spells.map((s) => (s.id === id ? { ...s, ...fields } : s)));
@@ -1378,6 +1426,39 @@ function Spells({
           {spells.map((s) => (editingId === s.id && canEdit ? editForm(s) : card(s)))}
         </ul>
       )}
+
+      {canEdit && library.length > 0 ? (
+        <div className="mb-3 flex flex-wrap items-end gap-2 rounded-sm border border-border bg-surface p-3">
+          <div className="min-w-[12rem] flex-1">
+            <label htmlFor="library-pick" className="mb-1 block text-sm font-medium text-text">
+              Add from the spell library
+            </label>
+            <select
+              id="library-pick"
+              value={pick}
+              onChange={(e) => setPick(e.target.value)}
+              className="h-9 w-full rounded-md border border-border bg-surface2 px-2 text-base text-text"
+            >
+              <option value="">Choose a spell…</option>
+              {librarySchools.map((school) => (
+                <optgroup key={school || "general"} label={school || "General magic"}>
+                  {library
+                    .filter((l) => l.school === school)
+                    .map((l) => (
+                      <option key={l.id} value={l.id} disabled={onSheet.has(`${l.school}::${l.name}`)}>
+                        {l.name} ({l.rank === 0 ? "trick" : `rank ${l.rank}`})
+                        {onSheet.has(`${l.school}::${l.name}`) ? " · on sheet" : ""}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+          <Button size="sm" icon="plus" onClick={addFromLibrary} disabled={pick === ""}>
+            Add to sheet
+          </Button>
+        </div>
+      ) : null}
 
       {canEdit ? (
         <div className="flex flex-wrap gap-2">

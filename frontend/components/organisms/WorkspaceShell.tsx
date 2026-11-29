@@ -45,6 +45,7 @@ export function WorkspaceShell({
   aside,
   party,
   catalogOpen,
+  spellsOpen,
   children,
 }: {
   principal: Principal;
@@ -78,6 +79,8 @@ export function WorkspaceShell({
   quickAccess?: QuickAccessEntry;
   /** True on the catalogue screen, so its sidebar row reads as current. */
   catalogOpen?: boolean;
+  /** True on the spell library, so its row reads as current. */
+  spellsOpen?: boolean;
   /** Share, and the overflow menu — the right-hand end of the wireframe's
    *  strip row. Per-screen, so the shell takes them rather than knowing what a
    *  container's actions are. */
@@ -102,6 +105,7 @@ export function WorkspaceShell({
       newDatabaseHref={newDatabaseHref}
       campaignName={campaignName}
       catalogOpen={catalogOpen}
+      spellsOpen={spellsOpen}
     />
   );
 

@@ -132,11 +132,13 @@ export default async function CharacterSheetPage({
 
   const editable = container !== null && canWrite(principal, container);
 
-  const [items, containers, databases, party] = await Promise.all([
+  const [items, containers, databases, party, magicSchools, library] = await Promise.all([
     container ? repo.listItems(principal, containerId) : Promise.resolve([]),
     repo.listContainers(principal),
     listDatabases(repo, principal),
     repo.listPartyCharacters(principal),
+    repo.listMagicSchools(principal),
+    repo.listLibrarySpells(principal),
   ]);
   const here = `/character/${currentAddress}`;
   const railCollapsed = sp.rail === "0";
@@ -202,6 +204,8 @@ export default async function CharacterSheetPage({
             canEdit={editable}
             tab={tab}
             packItems={[...new Set(equipment.map((item) => item.name))]}
+            magicSchools={magicSchools}
+            library={library}
           />
 
           {/* Equipment is the one section that is NOT stored on the character:

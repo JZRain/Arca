@@ -18,6 +18,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: "2026-11-29-spell-library",
+    date: "2026-11-29",
+    title: "A spell library for your campaign",
+    changes: [
+      "Spell library in the sidebar: the campaign's schools of magic and their spells, visible only to your table.",
+      "GMs add schools and spells one at a time, or paste a whole list at once.",
+      "A school the GM adds shows up on every character sheet as a magic skill.",
+      "On your sheet's Spells tab, add a spell straight from the library.",
+    ],
+  },
+  {
     id: "2026-11-29-campaign-settings",
     date: "2026-11-29",
     title: "Default campaign, and deleting a campaign",

@@ -36,6 +36,7 @@ import {
   sameStack,
 } from "@backend/domain/view";
 import { normaliseStats } from "@backend/domain/item-fields";
+import { BUILT_IN_SCHOOLS } from "@backend/domain/spells";
 import {
   campaignId,
   campaignOf,
@@ -55,6 +56,7 @@ import {
   assertCanManageCatalog,
   assertCanManageContainer,
   assertCanManageRoster,
+  assertCanManageSpells,
   assertCanMove,
   assertCanRead,
   assertCanRetireContainer,
@@ -86,6 +88,8 @@ import {
   comments,
   containerObjects,
   containers,
+  librarySpells,
+  magicSchools,
   objectProperties,
   objectRelations,
   objectTypeMemberships,
@@ -2081,6 +2085,86 @@ export const postgresRepository: ArcaRepository = {
       }
       return { ok: true, campaignName: campaign.name } as const;
     });
+  },
+
+  async listMagicSchools() {
+    const rows = await db()
+      .select({ name: magicSchools.name })
+      .from(magicSchools)
+      .where(eq(magicSchools.campaignId, campaignId()))
+      .orderBy(magicSchools.name);
+    return rows.map((r) => r.name);
+  },
+
+  async addMagicSchool(principal, name) {
+    assertCanManageSpells(principal);
+    const wanted = name.trim();
+    if (BUILT_IN_SCHOOLS.some((b) => b.toLowerCase() === wanted.toLowerCase())) {
+      throw new ConflictError("That school is already on every sheet.");
+    }
+    const inserted = await db()
+      .insert(magicSchools)
+      .values({ campaignId: campaignId(), name: wanted })
+      .onConflictDoNothing()
+      .returning({ id: magicSchools.id });
+    if (inserted.length === 0) throw new ConflictError("There is already a school by that name.");
+  },
+
+  async removeMagicSchool(principal, name) {
+    assertCanManageSpells(principal);
+    await db()
+      .delete(magicSchools)
+      .where(and(eq(magicSchools.campaignId, campaignId()), eq(magicSchools.name, name)));
+  },
+
+  async listLibrarySpells() {
+    const rows = await db()
+      .select({
+        id: librarySpells.id,
+        name: librarySpells.name,
+        school: librarySpells.school,
+        rank: librarySpells.rank,
+        requirement: librarySpells.requirement,
+        castingTime: librarySpells.castingTime,
+        range: librarySpells.range,
+        duration: librarySpells.duration,
+        description: librarySpells.description,
+      })
+      .from(librarySpells)
+      .where(eq(librarySpells.campaignId, campaignId()))
+      .orderBy(librarySpells.school, librarySpells.rank, librarySpells.name);
+    return rows;
+  },
+
+  async createLibrarySpells(principal, inputs) {
+    assertCanManageSpells(principal);
+    if (inputs.length === 0) return 0;
+    const here = campaignId();
+    await db()
+      .insert(librarySpells)
+      .values(inputs.map((input) => ({ ...input, campaignId: here })));
+    return inputs.length;
+  },
+
+  async updateLibrarySpell(principal, input) {
+    assertCanManageSpells(principal);
+    const { id, ...fields } = input;
+    const updated = await db()
+      .update(librarySpells)
+      .set(fields)
+      .where(and(eq(librarySpells.id, id), eq(librarySpells.campaignId, campaignId())))
+      .returning({ id: librarySpells.id });
+    if (updated.length === 0) throw new NotFoundError("That spell is no longer in the library.");
+  },
+
+  async deleteLibrarySpell(principal, spellId) {
+    assertCanManageSpells(principal);
+    if (!UUID.test(spellId)) throw new NotFoundError("That spell is no longer in the library.");
+    const deleted = await db()
+      .delete(librarySpells)
+      .where(and(eq(librarySpells.id, spellId), eq(librarySpells.campaignId, campaignId())))
+      .returning({ id: librarySpells.id });
+    if (deleted.length === 0) throw new NotFoundError("That spell is no longer in the library.");
   },
 
   async setMemberRole(principal, userId, role) {

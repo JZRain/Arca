@@ -544,11 +544,33 @@ export function movement(kin: string, agility: number): number {
   return Math.max(0, base + step);
 }
 
+/** One skill's definition — a built-in one, or a school of magic the
+ *  campaign added in its spell library. */
+export interface SkillDef {
+  name: string;
+  attribute: AttributeKey;
+  kind: SkillKind;
+}
+
+/**
+ * Every skill a sheet in this campaign shows: the book's, plus each school of
+ * magic the campaign added, as a magic skill on WIL like the built-in three.
+ * The skill bag is keyed by name already, so a new school needs nothing
+ * stored until someone trains it.
+ */
+export function skillsFor(customSchools: readonly string[] = []): SkillDef[] {
+  const known = new Set<string>(SKILLS.map((s) => s.name));
+  const extra = customSchools
+    .filter((name) => !known.has(name))
+    .map((name) => ({ name, attribute: "WIL" as const, kind: "magic" as const }));
+  return [...SKILLS, ...extra];
+}
+
 /** True once any magic skill is trained — the gate on the spells section. */
-export function castsSpells(skills: SkillMap): boolean {
-  return SKILLS.filter((s) => s.kind === "magic").some(
-    (s) => skillState(skills, s.name).trained,
-  );
+export function castsSpells(skills: SkillMap, customSchools: readonly string[] = []): boolean {
+  return skillsFor(customSchools)
+    .filter((s) => s.kind === "magic")
+    .some((s) => skillState(skills, s.name).trained);
 }
 
 /**

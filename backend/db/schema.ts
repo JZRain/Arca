@@ -545,3 +545,49 @@ export const ITEM_PROPERTY = {
 
 export type ItemPropertyName =
   (typeof ITEM_PROPERTY)[keyof typeof ITEM_PROPERTY];
+
+/* ------------------------------------------------------------------ *
+ * Spell library — the campaign's schools of magic and spells
+ *
+ * Written by the GM, read by the table, scoped to one campaign like
+ * everything else. The text is the table's own (often copied from their
+ * books), which is exactly why it lives here and never in the repository.
+ * ------------------------------------------------------------------ */
+
+/** Schools beyond the three every sheet has (Animism, Elementalism,
+ *  Mentalism). Each one appears on character sheets as a magic skill. */
+export const magicSchools = pgTable(
+  "magic_schools",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("magic_schools_name_key").on(t.campaignId, t.name)],
+);
+
+export const librarySpells = pgTable(
+  "library_spells",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** The school's name; empty for general magic. A name rather than a key,
+     *  because the three built-in schools have no row of their own. */
+    school: text("school").notNull().default(""),
+    /** 0 is a magic trick; 1–3 a spell's rank. */
+    rank: integer("rank").notNull().default(1),
+    requirement: text("requirement").notNull().default(""),
+    castingTime: text("casting_time").notNull().default(""),
+    range: text("range").notNull().default(""),
+    duration: text("duration").notNull().default(""),
+    description: text("description").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("library_spells_campaign_idx").on(t.campaignId)],
+);
