@@ -310,7 +310,7 @@ export interface ArcaRepository {
    * belongs to none.
    */
   membershipsOf(userId: string): Promise<
-    (CampaignMembership & { displayName: string; email: string })[]
+    (CampaignMembership & { displayName: string; email: string; isDefault: boolean })[]
   >;
 
   /**
@@ -337,6 +337,34 @@ export interface ArcaRepository {
     principal: Principal,
     input: CreateCampaignInput,
   ): Promise<CampaignMembership>;
+
+  /**
+   * The deployment's default campaign: where a self sign-up takes its seat.
+   * The campaign a GM marked as default; failing that `ARCA_CAMPAIGN_ID`, then
+   * the seeded campaign, each only if it still exists. Null when none does,
+   * which closes sign-up rather than seating someone in a campaign nobody
+   * chose.
+   */
+  defaultCampaign(): Promise<{ campaignId: string; campaignName: string } | null>;
+
+  /**
+   * Make the principal's current campaign the default. GM only, and since the
+   * default decides where strangers who sign up end up, moving it away from
+   * another campaign also needs a GM seat THERE: otherwise anyone could start
+   * a campaign (anyone signed in may) and pull every new sign-up into it.
+   */
+  setDefaultCampaign(principal: Principal): Promise<SetDefaultOutcome>;
+
+  /**
+   * Delete the principal's current campaign for good: its containers, items,
+   * characters, catalogue and comments, and every seat at it. GM only. The
+   * caller types the campaign's name to confirm. Never the default campaign:
+   * make another one the default first, so sign-up always has somewhere to
+   * go. An account that held a seat here and now holds none anywhere (and
+   * owns nothing elsewhere) is deleted with it, since it could no longer sign
+   * in and its address could not be registered again.
+   */
+  deleteCampaign(principal: Principal, confirmName: string): Promise<DeleteCampaignOutcome>;
 
   /**
    * Take someone out of this campaign — the GM's. Their account and their
@@ -453,6 +481,18 @@ export interface ArcaRepository {
     role: Member["role"],
   ): Promise<Member>;
 }
+
+/** What `setDefaultCampaign` did. `held-elsewhere`: the default is another
+ *  campaign this GM does not run, named so the screen can say whose it is. */
+export type SetDefaultOutcome =
+  | { ok: true }
+  | { ok: false; reason: "held-elsewhere"; holder: string };
+
+/** What `deleteCampaign` did. Refusals are outcomes, not exceptions: both are
+ *  things a GM does by accident, and the screen explains each. */
+export type DeleteCampaignOutcome =
+  | { ok: true; campaignName: string }
+  | { ok: false; reason: "name-mismatch" | "is-default" };
 
 /** Raised when an id simply is not there. Distinct from PermissionError, which
  *  means "it exists and is not yours" — conflating them makes a 404 into an

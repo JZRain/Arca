@@ -39,6 +39,7 @@ const MESSAGES: Record<string, string> = {
   "bad-email": "That is not an email address.",
   // The one honest leak in the app, and it is unavoidable — see signUpAction.
   taken: "That email already has an account. Sign in instead.",
+  closed: "Sign-up is closed: there is no campaign to join yet. Ask a GM to add you.",
   locked: "Too many tries. Wait a few minutes and try again.",
   "weak-password": "Pick at least 8 characters, and not something obvious.",
   mismatch: "Those two passwords are not the same.",

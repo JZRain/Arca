@@ -15,7 +15,8 @@
  * the table owner, and Postgres exempts owners from RLS. See the header of that
  * migration for the two steps that activate it (phase 1).
  */
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { sheetFromProperties } from "@backend/domain/character";
 import {
@@ -35,7 +36,13 @@ import {
   sameStack,
 } from "@backend/domain/view";
 import { normaliseStats } from "@backend/domain/item-fields";
-import { campaignId, campaignOf, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import {
+  campaignId,
+  campaignOf,
+  fallbackDefaultIds,
+  inCampaign,
+  scopedCampaignId,
+} from "@backend/lib/campaign";
 import { containerRefs, rememberName } from "@backend/lib/paths";
 import {
   PermissionError,
@@ -66,9 +73,11 @@ import { PROPERTY_DEFS } from "./property-defs";
 import {
   type ArcaRepository,
   ConflictError,
+  type DeleteCampaignOutcome,
   type Member,
   type MoveOutcome,
   NotFoundError,
+  type SetDefaultOutcome,
 } from "./repository";
 import { pluralise } from "./seed-data";
 import {
@@ -1719,6 +1728,12 @@ export const postgresRepository: ArcaRepository = {
     // a user row without a membership is an account nobody can sign in to
     // holding an address nobody can re-register. See `addMember`.
     const row = await db().transaction(async (tx) => {
+      // The live default, unless the caller scoped this to a campaign. Read
+      // before the account is written: with no campaign to join there is
+      // nothing to create.
+      const target = scopedCampaignId() ?? (await defaultCampaignQuery(tx))[0]?.id;
+      if (!target) throw new ConflictError("Sign-up is closed: there is no campaign to join yet.");
+
       const inserted = await tx
         .insert(users)
         .values({ displayName: input.displayName, email, passwordHash: hash })
@@ -1731,7 +1746,7 @@ export const postgresRepository: ArcaRepository = {
       // Never from the input. Self-signup mints players and only players.
       await tx
         .insert(campaignMembers)
-        .values({ campaignId: campaignId(), userId: created.id, role: "player" })
+        .values({ campaignId: target, userId: created.id, role: "player" })
         .onConflictDoNothing();
 
       return created;
@@ -1856,6 +1871,7 @@ export const postgresRepository: ArcaRepository = {
         role: campaignMembers.role,
         displayName: users.displayName,
         email: users.email,
+        isDefault: sql<boolean>`coalesce(${campaigns.id} = (${defaultCampaignIdQuery()}), false)`,
       })
       .from(campaignMembers)
       .innerJoin(campaigns, eq(campaigns.id, campaignMembers.campaignId))
@@ -1967,6 +1983,104 @@ export const postgresRepository: ArcaRepository = {
     });
 
     return { campaignId: created, campaignName: input.name, role: "gm" };
+  },
+
+  async defaultCampaign() {
+    const [row] = await defaultCampaignQuery();
+    return row ? { campaignId: row.id, campaignName: row.name } : null;
+  },
+
+  async setDefaultCampaign(principal): Promise<SetDefaultOutcome> {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can make this the default campaign.");
+    }
+    const here = campaignOf(principal);
+    return db().transaction(async (tx) => {
+      const [current] = await defaultCampaignQuery(tx);
+      if (current && current.id !== here) {
+        const [seat] = await tx
+          .select({ role: campaignMembers.role })
+          .from(campaignMembers)
+          .where(
+            and(
+              eq(campaignMembers.campaignId, current.id),
+              eq(campaignMembers.userId, principal.userId),
+            ),
+          )
+          .limit(1);
+        if (seat?.role !== "gm") {
+          return { ok: false, reason: "held-elsewhere", holder: current.name } as const;
+        }
+      }
+      // Two statements, in this order: the partial unique index allows one
+      // true row at a time, and it is checked per statement.
+      await tx
+        .update(campaigns)
+        .set({ isDefault: false })
+        .where(and(eq(campaigns.isDefault, true), ne(campaigns.id, here)));
+      await tx.update(campaigns).set({ isDefault: true }).where(eq(campaigns.id, here));
+      return { ok: true } as const;
+    });
+  },
+
+  async deleteCampaign(principal, confirmName): Promise<DeleteCampaignOutcome> {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can delete this campaign.");
+    }
+    const here = campaignOf(principal);
+    return db().transaction(async (tx) => {
+      const [campaign] = await tx
+        .select({ name: campaigns.name })
+        .from(campaigns)
+        .where(eq(campaigns.id, here))
+        .limit(1);
+      if (!campaign) throw new NotFoundError("That campaign is already gone.");
+
+      // Re-read rather than trusted from the principal: this is the one
+      // action in Arca that cannot be undone.
+      const [seat] = await tx
+        .select({ role: campaignMembers.role })
+        .from(campaignMembers)
+        .where(and(eq(campaignMembers.campaignId, here), eq(campaignMembers.userId, principal.userId)))
+        .limit(1);
+      if (seat?.role !== "gm") throw new PermissionError("Only the GM can delete this campaign.");
+
+      if (confirmName.trim() !== campaign.name.trim()) {
+        return { ok: false, reason: "name-mismatch" } as const;
+      }
+      const [current] = await defaultCampaignQuery(tx);
+      if (current?.id === here) return { ok: false, reason: "is-default" } as const;
+
+      const seated = await tx
+        .select({ userId: campaignMembers.userId })
+        .from(campaignMembers)
+        .where(eq(campaignMembers.campaignId, here));
+
+      // Everything else goes with the row: every campaign table cascades.
+      await tx.delete(campaigns).where(eq(campaigns.id, here));
+
+      // Accounts left with no seat anywhere can no longer sign in, and would
+      // keep their address from being registered again. One that still owns a
+      // pack somewhere stays: clearing that owner would break the pack.
+      const ids = seated.map((s) => s.userId);
+      if (ids.length > 0) {
+        await tx.delete(users).where(
+          and(
+            inArray(users.id, ids),
+            notExists(
+              tx
+                .select({ one: sql`1` })
+                .from(campaignMembers)
+                .where(eq(campaignMembers.userId, users.id)),
+            ),
+            notExists(
+              tx.select({ one: sql`1` }).from(containers).where(eq(containers.ownerId, users.id)),
+            ),
+          ),
+        );
+      }
+      return { ok: true, campaignName: campaign.name } as const;
+    });
   },
 
   async setMemberRole(principal, userId, role) {
@@ -2117,6 +2231,36 @@ export const postgresRepository: ArcaRepository = {
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The deployment's default campaign, as a query: the campaign a GM marked as
+ * default, else the first configured stand-in (`fallbackDefaultIds`) that still
+ * exists. Aliased because it is also embedded as a subquery in selects that
+ * join `campaigns` themselves.
+ */
+function defaultCampaignQuery(on: Executor | Transaction = db()) {
+  const d = alias(campaigns, "default_campaign");
+  const fallbacks = fallbackDefaultIds();
+  return on
+    .select({ id: d.id, name: d.name })
+    .from(d)
+    .where(or(eq(d.isDefault, true), inArray(d.id, fallbacks)))
+    .orderBy(desc(d.isDefault), sql`${d.id} = ${fallbacks[0]} desc`)
+    .limit(1);
+}
+
+/** The same, just the id, for embedding: `x = (subquery)`. Never awaited on
+ *  its own, so which connection builds it does not matter. */
+function defaultCampaignIdQuery() {
+  const d = alias(campaigns, "default_campaign");
+  const fallbacks = fallbackDefaultIds();
+  return db()
+    .select({ id: d.id })
+    .from(d)
+    .where(or(eq(d.isDefault, true), inArray(d.id, fallbacks)))
+    .orderBy(desc(d.isDefault), sql`${d.id} = ${fallbacks[0]} desc`)
+    .limit(1);
+}
+
 /** One member of THIS campaign, by email, with their stored hash. Not
  *  exported: the hash must not leave this module. */
 async function memberWithHash(email: string) {
@@ -2139,7 +2283,9 @@ async function memberWithHash(email: string) {
     // Any seat at any table makes an account one that can sign in; the default
     // campaign's seat first, so a fresh sign-in lands there. The session then
     // honours whichever campaign they last chose.
-    .orderBy(sql`${campaignMembers.campaignId} = ${defaultCampaignId()} desc`)
+    .orderBy(
+      sql`coalesce(${campaignMembers.campaignId} = (${defaultCampaignIdQuery()}), false) desc`,
+    )
     .limit(1);
 
   return rows[0] ?? null;

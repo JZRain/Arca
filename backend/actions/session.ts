@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { repository } from "@backend/db";
+import { ConflictError } from "@backend/db/repository";
 import { SignUpInput, type Principal } from "@backend/domain/view";
 import {
   delayForAttempts,
@@ -165,7 +166,15 @@ export async function signUpAction(formData: FormData): Promise<void> {
   if (passwordProblem(password, email)) redirect(`${at}&error=weak-password`);
   if (password !== confirm) redirect(`${at}&error=mismatch`);
 
-  const principal = await repository().registerMember(parsed.data);
+  let principal: Principal | null;
+  try {
+    principal = await repository().registerMember(parsed.data);
+  } catch (error) {
+    // No default campaign to join — every campaign was deleted, or none was
+    // ever made. Said plainly rather than as a crash.
+    if (error instanceof ConflictError) redirect(`${at}&error=closed`);
+    throw error;
+  }
   if (!principal) {
     recordFailure(email);
     redirect(`${at}&error=taken`);

@@ -11,6 +11,7 @@ import {
 import { Avatar } from "@frontend/components/atoms/Status";
 import { Chip } from "@frontend/components/atoms/Chip";
 import { Icon } from "@frontend/components/atoms/Icon";
+import { CampaignSettings } from "@frontend/components/organisms/CampaignSettings";
 import { WorkspaceShell } from "@frontend/components/organisms/WorkspaceShell";
 import { repository } from "@backend/db";
 import { CAMPAIGN_NAME } from "@backend/db/seed-data";
@@ -39,6 +40,9 @@ export const metadata: Metadata = { title: "Members" };
  * is not yours (SCOPE.md §12.3). The actions re-check the principal server-side
  * regardless, because a rendered form is not a permission.
  */
+/** Error codes from the campaign settings actions. */
+const SETTINGS_ERRORS = new Set(["default-held", "delete-name", "delete-default"]);
+
 const MESSAGES: Record<string, { tone: "danger" | "success"; text: string }> = {
   "bad-email": { tone: "danger", text: "That is not an email address." },
   "bad-input": { tone: "danger", text: "A name and a role are both required." },
@@ -65,6 +69,15 @@ const MESSAGES: Record<string, { tone: "danger" | "success"; text: string }> = {
     tone: "danger",
     text: "You cannot remove yourself. Ask another GM to.",
   },
+  default: { tone: "success", text: "This is now the default campaign. New sign-ups join it." },
+  "delete-name": {
+    tone: "danger",
+    text: "The name did not match, so nothing was deleted. Type the campaign's name exactly.",
+  },
+  "delete-default": {
+    tone: "danger",
+    text: "The default campaign cannot be deleted. Make another campaign the default first.",
+  },
 };
 
 export default async function MembersPage({
@@ -76,6 +89,8 @@ export default async function MembersPage({
     reset?: string;
     role?: string;
     removed?: string;
+    default?: string;
+    holder?: string;
     nav?: string;
     rail?: string;
   }>;
@@ -128,7 +143,17 @@ export default async function MembersPage({
     );
   }
 
-  const members = await repo.listMembers(principal);
+  const [members, defaultCampaign, seats] = await Promise.all([
+    repo.listMembers(principal),
+    repo.defaultCampaign(),
+    repo.membershipsOf(principal.userId),
+  ]);
+  const isDefault = defaultCampaign?.campaignId === principal.campaignId;
+  // Moving the default away from a campaign needs a GM seat there too — the
+  // repository enforces it; this only decides whether to offer the button.
+  const canMoveDefault =
+    !defaultCampaign ||
+    seats.some((s) => s.campaignId === defaultCampaign.campaignId && s.role === "gm");
 
   /**
    * Which character each member plays, so the roster and the sheet agree on
@@ -144,7 +169,12 @@ export default async function MembersPage({
       .filter((c) => c.type === "character" && c.ownerId !== null)
       .map((c) => [c.ownerId as string, c] as const),
   );
-  const notice = sp.error
+  // Settings notices are shown in the settings block, where the redirect's
+  // #campaign-settings scrolls to; the rest at the top, beside the roster.
+  const settingsError = sp.error !== undefined && SETTINGS_ERRORS.has(sp.error);
+  const notice = settingsError
+    ? undefined
+    : sp.error
     ? MESSAGES[sp.error]
     : sp.added
       ? {
@@ -158,6 +188,17 @@ export default async function MembersPage({
           : sp.removed
             ? MESSAGES.removed
             : undefined;
+  const settingsNotice =
+    sp.error === "default-held"
+      ? {
+          tone: "danger" as const,
+          text: `Only a GM of ${sp.holder ?? "the default campaign"} can move the default away from it.`,
+        }
+      : settingsError
+        ? MESSAGES[sp.error!]
+        : sp.default
+          ? MESSAGES.default
+          : undefined;
 
   return (
     <WorkspaceShell {...shell}>
@@ -380,6 +421,17 @@ export default async function MembersPage({
               Add member
             </button>
           </form>
+
+          <CampaignSettings
+            campaignName={shell.campaignName}
+            isDefault={isDefault}
+            defaultName={defaultCampaign?.campaignName ?? null}
+            canMoveDefault={canMoveDefault}
+            members={members}
+            containerCount={containers.length}
+            openDelete={sp.error === "delete-name" || sp.error === "delete-default"}
+            notice={settingsNotice}
+          />
         </div>
       </div>
     </WorkspaceShell>

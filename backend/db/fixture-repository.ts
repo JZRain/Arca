@@ -13,7 +13,14 @@
 import { randomUUID } from "node:crypto";
 
 import { normaliseStats } from "@backend/domain/item-fields";
-import { campaignId, campaignOf, defaultCampaignId, inCampaign } from "@backend/lib/campaign";
+import {
+  campaignId,
+  campaignOf,
+  defaultCampaignId,
+  fallbackDefaultIds,
+  inCampaign,
+  scopedCampaignId,
+} from "@backend/lib/campaign";
 import { containerRefs, rememberName } from "@backend/lib/paths";
 
 import {
@@ -65,8 +72,10 @@ import {
 import {
   type ArcaRepository,
   ConflictError,
+  type DeleteCampaignOutcome,
   type MoveOutcome,
   NotFoundError,
+  type SetDefaultOutcome,
 } from "./repository";
 import {
   SEED_CATALOG,
@@ -101,7 +110,7 @@ interface Membership {
  *  campaign, so one campaign's containers simply do not exist from another's,
  *  the in-memory shape of every Postgres query filtering on campaign_id. */
 interface World {
-  campaigns: { id: string; name: string; talespireCampaignId?: string }[];
+  campaigns: { id: string; name: string; talespireCampaignId?: string; isDefault?: boolean }[];
   accounts: Account[];
   memberships: Membership[];
   stores: Record<string, Store>;
@@ -904,6 +913,11 @@ export const fixtureRepository: ArcaRepository = {
     // claim somebody else's invited seat by guessing their address.
     if (byEmail(email)) return null;
 
+    // The live default unless the caller scoped this; with no campaign to join
+    // there is nothing to create.
+    const target = scopedCampaignId() ?? liveDefault()?.id;
+    if (!target) throw new ConflictError("Sign-up is closed: there is no campaign to join yet.");
+
     const member: Account = {
       userId: randomUUID() as Principal["userId"],
       displayName: input.displayName,
@@ -913,7 +927,7 @@ export const fixtureRepository: ArcaRepository = {
     world().accounts.push(member);
     // The default campaign, and never from the input: self-signup mints
     // players and only players.
-    world().memberships.push({ campaignId: campaignId(), userId: member.userId, role: "player" });
+    world().memberships.push({ campaignId: target, userId: member.userId, role: "player" });
     return principalOf(member, "player");
   },
 
@@ -980,6 +994,7 @@ export const fixtureRepository: ArcaRepository = {
   async membershipsOf(userId) {
     const account = world().accounts.find((a) => a.userId === userId);
     if (!account) return [];
+    const home = liveDefault()?.id;
     return world()
       .memberships.filter((m) => m.userId === userId)
       .map((m) => ({
@@ -988,6 +1003,7 @@ export const fixtureRepository: ArcaRepository = {
         role: m.role,
         displayName: account.displayName,
         email: account.email,
+        isDefault: m.campaignId === home,
       }));
   },
 
@@ -1049,6 +1065,65 @@ export const fixtureRepository: ArcaRepository = {
     return { campaignId: id, campaignName: input.name, role: "gm" };
   },
 
+  async defaultCampaign() {
+    const found = liveDefault();
+    return found ? { campaignId: found.id, campaignName: found.name } : null;
+  },
+
+  async setDefaultCampaign(principal): Promise<SetDefaultOutcome> {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can make this the default campaign.");
+    }
+    const here = campaignOf(principal);
+    const current = liveDefault();
+    if (current && current.id !== here) {
+      const runsIt = world().memberships.some(
+        (m) => m.campaignId === current.id && m.userId === principal.userId && m.role === "gm",
+      );
+      if (!runsIt) return { ok: false, reason: "held-elsewhere", holder: current.name };
+    }
+    for (const campaign of world().campaigns) campaign.isDefault = campaign.id === here;
+    return { ok: true };
+  },
+
+  async deleteCampaign(principal, confirmName): Promise<DeleteCampaignOutcome> {
+    if (principal.role !== "gm") {
+      throw new PermissionError("Only the GM can delete this campaign.");
+    }
+    const here = campaignOf(principal);
+    const campaign = world().campaigns.find((c) => c.id === here);
+    if (!campaign) throw new NotFoundError("That campaign is already gone.");
+    const runsIt = world().memberships.some(
+      (m) => m.campaignId === here && m.userId === principal.userId && m.role === "gm",
+    );
+    if (!runsIt) throw new PermissionError("Only the GM can delete this campaign.");
+
+    if (confirmName.trim() !== campaign.name.trim()) return { ok: false, reason: "name-mismatch" };
+    if (liveDefault()?.id === here) return { ok: false, reason: "is-default" };
+
+    const seated = new Set(
+      world().memberships.filter((m) => m.campaignId === here).map((m) => m.userId as string),
+    );
+    world().campaigns = world().campaigns.filter((c) => c !== campaign);
+    world().memberships = world().memberships.filter((m) => m.campaignId !== here);
+    delete world().stores[here];
+
+    // Same rule as Postgres: an account with no seat left anywhere, and no
+    // pack it owns elsewhere, goes too.
+    const owners = new Set<string>(
+      Object.values(world().stores).flatMap((st) =>
+        st.containers.flatMap((c) => (c.ownerId === null ? [] : [c.ownerId as string])),
+      ),
+    );
+    world().accounts = world().accounts.filter(
+      (a) =>
+        !seated.has(a.userId) ||
+        owners.has(a.userId) ||
+        world().memberships.some((m) => m.userId === a.userId),
+    );
+    return { ok: true, campaignName: campaign.name };
+  },
+
   async resetMemberPassword(principal, userId) {
     assertCanManageRoster(principal);
 
@@ -1101,7 +1176,22 @@ function byEmail(email: string): Account | null {
  *  they last chose. */
 function homeSeat(userId: string): Membership | undefined {
   const seats = world().memberships.filter((m) => m.userId === userId);
-  return seats.find((m) => m.campaignId === defaultCampaignId()) ?? seats[0];
+  const home = liveDefault()?.id;
+  return seats.find((m) => m.campaignId === home) ?? seats[0];
+}
+
+/** The deployment's default campaign: the one a GM marked, else the first
+ *  configured stand-in that still exists, else none. Mirrors the Postgres
+ *  `defaultCampaignQuery`. */
+function liveDefault(): { id: string; name: string } | null {
+  const all = world().campaigns;
+  const marked = all.find((c) => c.isDefault);
+  if (marked) return marked;
+  for (const id of fallbackDefaultIds()) {
+    const found = all.find((c) => c.id === id);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** Strips `passwordHash` by naming the fields that may leave, rather than by

@@ -26,14 +26,42 @@ const scope: AsyncLocalStorage<CampaignScope> = ((
   globalThis as unknown as Record<symbol, AsyncLocalStorage<CampaignScope> | undefined>
 )[KEY] ??= new AsyncLocalStorage<CampaignScope>());
 
-/** The deployment's default campaign: where sign-ups land, and the seed. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The CONFIGURED default: `ARCA_CAMPAIGN_ID`, or the seeded campaign. This is
+ * only the fallback. A GM can make any campaign the default from its settings
+ * (`campaigns.is_default`), and that choice wins; ask the repository's
+ * `defaultCampaign()` for the live answer. This sync version remains for the
+ * places that only need a stand-in: seeding, scripts, the fixture world's
+ * first campaign.
+ */
 export function defaultCampaignId(): string {
-  return process.env.ARCA_CAMPAIGN_ID ?? CAMPAIGN_ID;
+  return fallbackDefaultIds()[0]!;
+}
+
+/**
+ * The stand-ins for the default when no campaign is marked as it, best first:
+ * `ARCA_CAMPAIGN_ID` (when it is a uuid at all), then the seeded campaign.
+ * Each one counts only if that campaign still exists, which the repository
+ * checks. A deleted demo campaign therefore just stops being a candidate.
+ */
+export function fallbackDefaultIds(): string[] {
+  const configured = process.env.ARCA_CAMPAIGN_ID?.trim();
+  return configured && UUID.test(configured) && configured !== CAMPAIGN_ID
+    ? [configured, CAMPAIGN_ID]
+    : [CAMPAIGN_ID];
 }
 
 /** The campaign the current work belongs to. */
 export function campaignId(): string {
   return scope.getStore()?.campaignId ?? defaultCampaignId();
+}
+
+/** The campaign this work was explicitly scoped to, or `undefined` outside any
+ *  scope. Sign-up asks this before falling back to the live default. */
+export function scopedCampaignId(): string | undefined {
+  return scope.getStore()?.campaignId;
 }
 
 /** Run `work` inside a campaign: every `campaignId()` it reaches, however

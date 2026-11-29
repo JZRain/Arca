@@ -66,7 +66,12 @@ export async function CampaignMenu({
                     <span className="grid w-4 shrink-0 place-items-center">
                       {current ? <Icon name="check" size={13} className="text-primary" /> : null}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{seat.campaignName}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {seat.campaignName}
+                      {seat.isDefault ? (
+                        <span className="ml-1 text-xs font-normal text-muted">(default)</span>
+                      ) : null}
+                    </span>
                     <Chip tone={seat.role === "gm" ? "primary" : "neutral"}>
                       {seat.role === "gm" ? "GM" : "Player"}
                     </Chip>
@@ -97,6 +102,17 @@ export async function CampaignMenu({
               <Icon name="users" size={13} className="text-muted" />
             </span>
             Members of {campaignName}
+          </Link>
+        ) : null}
+        {principal.role === "gm" ? (
+          <Link
+            href="/members#campaign-settings"
+            className="flex items-center gap-2 px-3 py-2 text-sm text-text hover:bg-surface2"
+          >
+            <span className="grid w-4 shrink-0 place-items-center">
+              <Icon name="edit" size={13} className="text-muted" />
+            </span>
+            Campaign settings
           </Link>
         ) : null}
       </div>

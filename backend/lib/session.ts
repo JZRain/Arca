@@ -3,7 +3,6 @@ import { cookies } from "next/headers";
 import type { Principal } from "@backend/domain/view";
 import { repository } from "@backend/db";
 
-import { defaultCampaignId } from "./campaign";
 import { SESSION_COOKIE_NAME } from "./session-cookie";
 import { sessionSecret, verifySession } from "./session-token";
 
@@ -60,12 +59,11 @@ export async function currentSession(): Promise<SessionState> {
   if (seats.length === 0) return { kind: "anonymous" };
 
   // The campaign they chose, if they are (still) in it; otherwise the
-  // deployment's default; otherwise their first.
+  // deployment's default (the live one, which a GM may have moved); otherwise
+  // their first.
   const wanted = jar.get(CAMPAIGN_COOKIE)?.value;
   const seat =
-    seats.find((m) => m.campaignId === wanted) ??
-    seats.find((m) => m.campaignId === defaultCampaignId()) ??
-    seats[0]!;
+    seats.find((m) => m.campaignId === wanted) ?? seats.find((m) => m.isDefault) ?? seats[0]!;
 
   return {
     kind: "member",

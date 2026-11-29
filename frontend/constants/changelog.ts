@@ -18,6 +18,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: "2026-11-29-campaign-settings",
+    date: "2026-11-29",
+    title: "Default campaign, and deleting a campaign",
+    changes: [
+      "GMs have Campaign settings in the campaign menu.",
+      "Make your campaign the default: new sign-ups join it, and it opens first for people in several campaigns.",
+      "Delete a campaign by typing its name. The default campaign can't be deleted. Make another one the default first.",
+    ],
+  },
+  {
     id: "2026-11-29-item-comments",
     date: "2026-11-29",
     title: "Comments belong to their item",

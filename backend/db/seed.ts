@@ -51,6 +51,17 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // The seed recreates the demo campaign and deletes every account with no
+  // campaign. On a shared, live database that undoes a deleted demo and can
+  // take real people's accounts with it, so a database on another machine
+  // needs the override to be spelled out.
+  if (!isLocalDatabase(process.env.DATABASE_URL) && process.env.ARCA_ALLOW_REMOTE_SEED !== "1") {
+    console.error(
+      "Refusing to seed: DATABASE_URL is not on this machine. The seed recreates the demo campaign and deletes accounts with no campaign. If you really mean it, set ARCA_ALLOW_REMOTE_SEED=1.",
+    );
+    process.exit(1);
+  }
+
   const database = db();
   console.log(`Seeding ${CAMPAIGN_NAME}…`);
 
@@ -68,6 +79,10 @@ async function main(): Promise<void> {
   await database.execute(
     sql`delete from users where id not in (select user_id from campaign_members)`,
   );
+
+  // And it is the default again: with no campaign marked, the seeded one is
+  // the stand-in, which is how the fixtures start too.
+  await database.update(campaigns).set({ isDefault: false }).where(sql`${campaigns.isDefault}`);
 
   await database.insert(campaigns).values({
     id: CAMPAIGN_ID,
@@ -267,6 +282,17 @@ async function main(): Promise<void> {
       `${SEED_CATALOG.length} catalogue entries, ${SEED_TYPE_NAMES.length} types.`,
   );
   await rawSql().end();
+}
+
+/** True for a database on this machine: loopback, or a Docker service name
+ *  with no dots (`postgres`, `db`) on a compose network. */
+function isLocalDatabase(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    return ["localhost", "127.0.0.1", "::1"].includes(host) || !host.includes(".");
+  } catch {
+    return false;
+  }
 }
 
 main().catch((error) => {

@@ -1,0 +1,2 @@
+ALTER TABLE "campaigns" ADD COLUMN "is_default" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "campaigns_one_default_key" ON "campaigns" USING btree ("is_default") WHERE "campaigns"."is_default";

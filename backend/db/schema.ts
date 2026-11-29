@@ -72,11 +72,22 @@ export const campaigns = pgTable(
      * unique, because one TaleSpire campaign can only lead to one place.
      */
     talespireCampaignId: text("talespire_campaign_id"),
+    /**
+     * The deployment's default campaign: where a self sign-up takes a seat,
+     * and where someone with several campaigns lands before they pick one. Set
+     * by a GM from the campaign settings. At most one row is true (the partial
+     * unique index below); with none true, `ARCA_CAMPAIGN_ID` and then the
+     * seeded campaign stand in, if they exist (`backend/lib/campaign.ts`).
+     */
+    isDefault: boolean("is_default").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
-  (t) => [uniqueIndex("campaigns_talespire_campaign_id_key").on(t.talespireCampaignId)],
+  (t) => [
+    uniqueIndex("campaigns_talespire_campaign_id_key").on(t.talespireCampaignId),
+    uniqueIndex("campaigns_one_default_key").on(t.isDefault).where(sql`${t.isDefault}`),
+  ],
 );
 
 export const users = pgTable(

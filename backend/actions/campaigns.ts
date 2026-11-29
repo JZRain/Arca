@@ -5,7 +5,13 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { repository } from "@backend/db";
+import {
+  type DeleteCampaignOutcome,
+  NotFoundError,
+  type SetDefaultOutcome,
+} from "@backend/db/repository";
 import { CreateCampaignInput } from "@backend/domain/view";
+import { PermissionError } from "@backend/lib/permissions";
 import { CAMPAIGN_SESSION_COOKIE, requirePrincipal } from "@backend/lib/session";
 
 /**
@@ -63,6 +69,57 @@ export async function createCampaignAction(formData: FormData): Promise<void> {
   const jar = await cookies();
   jar.set(CAMPAIGN_SESSION_COOKIE, created.campaignId, COOKIE_OPTIONS);
 
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Where both settings actions report back: the settings block on the GM's
+ *  members screen. */
+const SETTINGS = "/members";
+
+/** Make the campaign the GM is in the deployment's default. */
+export async function setDefaultCampaignAction(): Promise<void> {
+  const principal = await requirePrincipal();
+  let outcome: SetDefaultOutcome;
+  try {
+    outcome = await repository().setDefaultCampaign(principal);
+  } catch (error) {
+    if (error instanceof PermissionError) redirect(`${SETTINGS}?error=forbidden#campaign-settings`);
+    throw error;
+  }
+  if (!outcome.ok) {
+    redirect(
+      `${SETTINGS}?error=default-held&holder=${encodeURIComponent(outcome.holder)}#campaign-settings`,
+    );
+  }
+  revalidatePath("/", "layout");
+  redirect(`${SETTINGS}?default=1#campaign-settings`);
+}
+
+/**
+ * Delete the campaign the GM is in, once they have typed its name. Then out
+ * of it: the cookie naming it is cleared, and the session lands them in the
+ * default campaign, or their next one — or signs them out if it was their
+ * only table.
+ */
+export async function deleteCampaignAction(formData: FormData): Promise<void> {
+  const principal = await requirePrincipal();
+  const confirmName = text(formData.get("confirmName"));
+  let outcome: DeleteCampaignOutcome;
+  try {
+    outcome = await repository().deleteCampaign(principal, confirmName);
+  } catch (error) {
+    if (error instanceof PermissionError) redirect(`${SETTINGS}?error=forbidden#campaign-settings`);
+    if (error instanceof NotFoundError) redirect("/");
+    throw error;
+  }
+  if (!outcome.ok) {
+    const code = outcome.reason === "is-default" ? "delete-default" : "delete-name";
+    redirect(`${SETTINGS}?error=${code}#campaign-settings`);
+  }
+
+  const jar = await cookies();
+  jar.delete(CAMPAIGN_SESSION_COOKIE);
   revalidatePath("/", "layout");
   redirect("/");
 }
