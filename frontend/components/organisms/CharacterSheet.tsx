@@ -20,6 +20,7 @@ import {
   KINS,
   PROFESSIONS,
   type SkillDef,
+  SPELL_RANK_MAX,
   castsSpells,
   skillsFor,
   SKILL_KINDS,
@@ -1263,7 +1264,7 @@ function Spells({
           label="rank"
           value={spell.rank}
           min={0}
-          max={3}
+          max={SPELL_RANK_MAX}
           size="sm"
           onChange={(rank) => patch(spell.id, { rank })}
         />

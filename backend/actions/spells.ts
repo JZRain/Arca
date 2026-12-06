@@ -5,7 +5,10 @@ import { redirect } from "next/navigation";
 
 import { repository } from "@backend/db";
 import { ConflictError, NotFoundError } from "@backend/db/repository";
+import { z } from "zod";
+
 import {
+  IMPORT_BATCH,
   LibrarySpellInput,
   MagicSchoolName,
   UpdateLibrarySpellInput,
@@ -30,6 +33,7 @@ function spellFields(formData: FormData) {
     name: text(formData.get("name")),
     school: text(formData.get("school")),
     rank: text(formData.get("rank")),
+    prerequisite: text(formData.get("prerequisite")),
     requirement: text(formData.get("requirement")),
     castingTime: text(formData.get("castingTime")),
     range: text(formData.get("range")),
@@ -103,6 +107,39 @@ export async function importLibrarySpellsAction(formData: FormData): Promise<voi
     redirect(`${AT}?error=import${lines ? `&lines=${lines}` : ""}`);
   }
   if (spells.length === 0) redirect(`${AT}?error=import-empty`);
-  await write(() => repository().createLibrarySpells(principal, spells));
+  await write(() =>
+    repository().importLibrary(principal, { schools: spells.map((s) => s.school), spells }),
+  );
   redirect(`${AT}?imported=${spells.length}`);
+}
+
+const ImportBatch = z.object({
+  schools: z.array(MagicSchoolName).max(100),
+  spells: z.array(LibrarySpellInput).min(1).max(IMPORT_BATCH),
+});
+
+export type ImportBatchResult =
+  | { ok: true; added: number; updated: number; schoolsAdded: number }
+  | { ok: false; error: string };
+
+/**
+ * One batch from the browser importer (PDF or CSV). The file is read in the
+ * GM's browser — a rulebook PDF is far bigger than a request may be, and it
+ * never needs to leave their machine — and the spells it found arrive here
+ * in batches, each validated again in full.
+ */
+export async function importSpellBatchAction(input: unknown): Promise<ImportBatchResult> {
+  const principal = await requirePrincipal();
+  const parsed = ImportBatch.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Those spells could not be read." };
+  }
+  try {
+    const outcome = await repository().importLibrary(principal, parsed.data);
+    revalidatePath("/", "layout");
+    return { ok: true, ...outcome };
+  } catch (error) {
+    if (error instanceof PermissionError) return { ok: false, error: error.message };
+    throw error;
+  }
 }

@@ -582,6 +582,7 @@ export const librarySpells = pgTable(
     school: text("school").notNull().default(""),
     /** 0 is a magic trick; 1–3 a spell's rank. */
     rank: integer("rank").notNull().default(1),
+    prerequisite: text("prerequisite").notNull().default(""),
     requirement: text("requirement").notNull().default(""),
     castingTime: text("casting_time").notNull().default(""),
     range: text("range").notNull().default(""),

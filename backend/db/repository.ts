@@ -390,6 +390,17 @@ export interface ArcaRepository {
   deleteLibrarySpell(principal: Principal, spellId: string): Promise<void>;
 
   /**
+   * Bring many spells in at once — a PDF or CSV import. Schools that are
+   * neither built in nor already here are added first. A spell whose name and
+   * school match one already in the library (ignoring case) updates it rather
+   * than adding a second copy, so importing the same book twice is harmless.
+   */
+  importLibrary(
+    principal: Principal,
+    input: { schools: string[]; spells: LibrarySpellInput[] },
+  ): Promise<ImportOutcome>;
+
+  /**
    * Take someone out of this campaign — the GM's. Their account and their
    * other campaigns are untouched. Never yourself, and never the last GM.
    */
@@ -503,6 +514,13 @@ export interface ArcaRepository {
     userId: string,
     role: Member["role"],
   ): Promise<Member>;
+}
+
+/** What an import changed. */
+export interface ImportOutcome {
+  added: number;
+  updated: number;
+  schoolsAdded: number;
 }
 
 /** What `setDefaultCampaign` did. `held-elsewhere`: the default is another

@@ -311,11 +311,15 @@ export function skillState(skills: SkillMap, name: string): SkillState {
  * Spells
  * ------------------------------------------------------------------ */
 
+/** The highest spell rank any book uses. */
+export const SPELL_RANK_MAX = 6;
+
 export const Spell = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1, "A spell needs a name.").max(80),
-  /** Rank 0 is a magic trick, which is why the floor is 0 and not 1. */
-  rank: z.coerce.number().int().min(0).max(3),
+  /** Rank 0 is a magic trick, which is why the floor is 0 and not 1. The
+   *  core rules stop at 3; the Book of Magic goes to 6. */
+  rank: z.coerce.number().int().min(0).max(SPELL_RANK_MAX),
   school: z.string().trim().max(40),
   notes: z.string().max(500),
   /** Prepared for casting. Magic tricks (rank 0) never need preparing. */

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { SKILLS } from "./character";
+import { SKILLS, SPELL_RANK_MAX } from "./character";
 
 /**
  * The campaign's spell library: schools of magic and the spells in them,
@@ -31,12 +31,18 @@ export const LibrarySpellInput = z.object({
   /** Empty for general magic. */
   school: z.string().trim().max(40),
   /** 0 is a magic trick. */
-  rank: z.coerce.number().int().min(0, "Rank is 0 to 3.").max(3, "Rank is 0 to 3."),
+  rank: z.coerce
+    .number()
+    .int()
+    .min(0, `Rank is 0 to ${SPELL_RANK_MAX}.`)
+    .max(SPELL_RANK_MAX, `Rank is 0 to ${SPELL_RANK_MAX}.`),
+  /** Spells to know first, as the book words it ("ALARM or PROTECTOR"). */
+  prerequisite: z.string().trim().max(160).default(""),
   requirement: z.string().trim().max(120),
   castingTime: z.string().trim().max(60),
   range: z.string().trim().max(60),
   duration: z.string().trim().max(60),
-  description: z.string().trim().max(4000, "Keep the description under 4,000 characters."),
+  description: z.string().trim().max(10000, "Keep the description under 10,000 characters."),
 });
 export type LibrarySpellInput = z.infer<typeof LibrarySpellInput>;
 
@@ -49,7 +55,11 @@ export const UpdateLibrarySpellInput = LibrarySpellInput.extend({
 export type UpdateLibrarySpellInput = z.infer<typeof UpdateLibrarySpellInput>;
 
 /** At most this many spells in one import — a whole book's worth, with room. */
-export const IMPORT_LIMIT = 300;
+export const IMPORT_LIMIT = 500;
+
+/** Spells per request from the browser importer: small enough that a batch
+ *  of long descriptions stays well under a server action's body limit. */
+export const IMPORT_BATCH = 40;
 
 /**
  * Parse a pasted list, one spell per line, fields split by `|`:
@@ -77,6 +87,7 @@ export function parseSpellImport(text: string): {
 
     const [name = "", school = "", rank = "", requirement = "", castingTime = "", range = "", duration = "", ...rest] =
       fields;
+    // The pasted format predates prerequisites; CSV import carries them.
     const parsed = LibrarySpellInput.safeParse({
       name,
       school,
@@ -102,6 +113,7 @@ export function parseSpellImport(text: string): {
 /** The line a sheet keeps about a spell taken from the library. */
 export function sheetNotesFor(spell: LibrarySpellInput): string {
   const parts = [
+    spell.prerequisite && `Prerequisite: ${spell.prerequisite}`,
     spell.requirement && `Requirement: ${spell.requirement}`,
     spell.castingTime && `Casting time: ${spell.castingTime}`,
     spell.range && `Range: ${spell.range}`,

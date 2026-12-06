@@ -2124,6 +2124,7 @@ export const postgresRepository: ArcaRepository = {
         name: librarySpells.name,
         school: librarySpells.school,
         rank: librarySpells.rank,
+        prerequisite: librarySpells.prerequisite,
         requirement: librarySpells.requirement,
         castingTime: librarySpells.castingTime,
         range: librarySpells.range,
@@ -2155,6 +2156,54 @@ export const postgresRepository: ArcaRepository = {
       .where(and(eq(librarySpells.id, id), eq(librarySpells.campaignId, campaignId())))
       .returning({ id: librarySpells.id });
     if (updated.length === 0) throw new NotFoundError("That spell is no longer in the library.");
+  },
+
+  async importLibrary(principal, input) {
+    assertCanManageSpells(principal);
+    const here = campaignId();
+    return db().transaction(async (tx) => {
+      const known = new Set(
+        (
+          await tx
+            .select({ name: magicSchools.name })
+            .from(magicSchools)
+            .where(eq(magicSchools.campaignId, here))
+        ).map((r) => r.name.toLowerCase()),
+      );
+      BUILT_IN_SCHOOLS.forEach((b) => known.add(b.toLowerCase()));
+      const newSchools = [...new Set(input.schools.map((s) => s.trim()))].filter(
+        (s) => s !== "" && !known.has(s.toLowerCase()),
+      );
+      if (newSchools.length > 0) {
+        await tx
+          .insert(magicSchools)
+          .values(newSchools.map((name) => ({ campaignId: here, name })))
+          .onConflictDoNothing();
+      }
+
+      const existing = await tx
+        .select({ id: librarySpells.id, name: librarySpells.name, school: librarySpells.school })
+        .from(librarySpells)
+        .where(eq(librarySpells.campaignId, here));
+      const byKey = new Map(existing.map((r) => [spellKey(r), r.id]));
+
+      const fresh: typeof input.spells = [];
+      let updated = 0;
+      for (const spell of input.spells) {
+        const id = byKey.get(spellKey(spell));
+        if (id) {
+          await tx.update(librarySpells).set(spell).where(eq(librarySpells.id, id));
+          updated++;
+        } else {
+          byKey.set(spellKey(spell), "pending");
+          fresh.push(spell);
+        }
+      }
+      if (fresh.length > 0) {
+        await tx.insert(librarySpells).values(fresh.map((s) => ({ ...s, campaignId: here })));
+      }
+      return { added: fresh.length, updated, schoolsAdded: newSchools.length };
+    });
   },
 
   async deleteLibrarySpell(principal, spellId) {
@@ -2314,6 +2363,11 @@ export const postgresRepository: ArcaRepository = {
  *  than caught after it. */
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One spell's identity for an import: its name and school, ignoring case. */
+function spellKey(spell: { name: string; school: string }): string {
+  return `${spell.school.trim().toLowerCase()}::${spell.name.trim().toLowerCase()}`;
+}
 
 /**
  * The deployment's default campaign, as a query: the campaign a GM marked as

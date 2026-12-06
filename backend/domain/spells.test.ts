@@ -75,6 +75,7 @@ describe("sheetNotesFor", () => {
         name: "x",
         school: "",
         rank: 1,
+        prerequisite: "",
         requirement: "Word",
         castingTime: "",
         range: "Touch",

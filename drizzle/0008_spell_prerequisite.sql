@@ -1,0 +1,1 @@
+ALTER TABLE "library_spells" ADD COLUMN "prerequisite" text DEFAULT '' NOT NULL;

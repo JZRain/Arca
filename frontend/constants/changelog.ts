@@ -18,6 +18,18 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: "2026-12-06-spell-import",
+    date: "2026-12-06",
+    title: "Import spells from a PDF or CSV",
+    changes: [
+      "GMs can import a whole spell chapter from a rulebook PDF: it is read on your computer, never uploaded.",
+      "Check what was found first: rename schools, leave groups out, untick single spells.",
+      "Importing the same book again updates spells instead of doubling them.",
+      "Export the library as a CSV, edit it in a spreadsheet, and import it back.",
+      "Spells now have a prerequisite, and ranks go up to 6.",
+    ],
+  },
+  {
     id: "2026-11-29-spell-library",
     date: "2026-11-29",
     title: "A spell library for your campaign",

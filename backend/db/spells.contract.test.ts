@@ -34,6 +34,7 @@ const spell = (name: string, fields: Partial<LibrarySpellInput> = {}): LibrarySp
   name,
   school: "",
   rank: 1,
+  prerequisite: "",
   requirement: "",
   castingTime: "",
   range: "",
@@ -103,6 +104,33 @@ function spellClaims(repo: () => ArcaRepository) {
     await here(() => repo().removeMagicSchool(ravna, "Test School"));
     expect(await here(() => repo().listMagicSchools(kova))).toEqual([]);
     expect((await here(() => repo().listLibrarySpells(kova)))[0]?.school).toBe("Test School");
+  });
+
+  it("imports many at once: adds missing schools, then updates rather than doubles", async () => {
+    const first = await here(() =>
+      repo().importLibrary(ravna, {
+        schools: ["Test School", "Animism", ""],
+        spells: [spell("Spark", { school: "Test School", rank: 0 }), spell("Mend", { rank: 6 })],
+      }),
+    );
+    expect(first).toEqual({ added: 2, updated: 0, schoolsAdded: 1 });
+    expect(await here(() => repo().listMagicSchools(kova))).toEqual(["Test School"]);
+
+    const again = await here(() =>
+      repo().importLibrary(ravna, {
+        schools: ["test school"],
+        spells: [spell("SPARK", { school: "Test School", rank: 0, description: "Now with text." })],
+      }),
+    );
+    expect(again).toEqual({ added: 0, updated: 1, schoolsAdded: 0 });
+    const listed = await here(() => repo().listLibrarySpells(kova));
+    expect(listed).toHaveLength(2);
+    expect(listed.find((s) => s.school === "Test School")?.description).toBe("Now with text.");
+    expect(listed.find((s) => s.name === "Mend")?.rank).toBe(6);
+
+    await expect(
+      here(() => repo().importLibrary(kova, { schools: [], spells: [spell("Mine")] })),
+    ).rejects.toBeInstanceOf(PermissionError);
   });
 
   it("keeps one campaign's library out of another's", async () => {

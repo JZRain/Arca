@@ -11,6 +11,7 @@ import {
 } from "@backend/actions/spells";
 import { repository } from "@backend/db";
 import { CAMPAIGN_NAME } from "@backend/db/seed-data";
+import { SPELL_RANK_MAX } from "@backend/domain/character";
 import { listDatabases } from "@backend/domain/database";
 import {
   BUILT_IN_SCHOOLS,
@@ -24,6 +25,7 @@ import { containerPath } from "@backend/lib/paths";
 import { currentPrincipal } from "@backend/lib/session";
 import { Chip } from "@frontend/components/atoms/Chip";
 import { Icon } from "@frontend/components/atoms/Icon";
+import { SpellImporter } from "@frontend/components/organisms/SpellImporter";
 import { WorkspaceShell } from "@frontend/components/organisms/WorkspaceShell";
 
 /** Members only, and never indexed: a table's library is its own. */
@@ -47,7 +49,7 @@ const MESSAGES: Record<string, { tone: "danger" | "success"; text: string }> = {
   "school-name": { tone: "danger", text: "A school needs a name of up to 40 characters." },
   spell: {
     tone: "danger",
-    text: "That spell was not saved: it needs a name, and a rank from 0 (magic trick) to 3.",
+    text: `That spell was not saved: it needs a name, and a rank from 0 (magic trick) to ${SPELL_RANK_MAX}.`,
   },
   "import-empty": { tone: "danger", text: "There was nothing to import. Paste one spell per line." },
   school: { tone: "success", text: "School added. It now appears on character sheets as a magic skill." },
@@ -56,12 +58,10 @@ const MESSAGES: Record<string, { tone: "danger" | "success"; text: string }> = {
   deleted: { tone: "success", text: "Spell deleted." },
 };
 
-const RANKS = [
-  { value: 0, label: "Magic trick" },
-  { value: 1, label: "Rank 1" },
-  { value: 2, label: "Rank 2" },
-  { value: 3, label: "Rank 3" },
-];
+const RANKS = Array.from({ length: SPELL_RANK_MAX + 1 }, (_, value) => ({
+  value,
+  label: value === 0 ? "Magic trick" : `Rank ${value}`,
+}));
 
 const INPUT =
   "h-10 w-full rounded-md border border-border bg-surface2 px-2 text-base text-text placeholder:text-faint";
@@ -205,7 +205,7 @@ export default async function SpellsPage({
             ))}
           </div>
 
-          {isGm ? <GmTools schools={order} /> : null}
+          {isGm ? <GmTools schools={order} spellCount={spells.length} /> : null}
         </div>
       </div>
     </WorkspaceShell>
@@ -218,7 +218,7 @@ function noticeFor(sp: { error?: string; done?: string; imported?: string; lines
     return {
       tone: "danger" as const,
       text: lines.length
-        ? `Nothing was imported: line${lines.length === 1 ? "" : "s"} ${lines.join(", ")} could not be read. Check each has a name and a rank from 0 to 3.`
+        ? `Nothing was imported: line${lines.length === 1 ? "" : "s"} ${lines.join(", ")} could not be read. Check each has a name and a rank from 0 to ${SPELL_RANK_MAX}.`
         : `Nothing was imported. Paste at most ${IMPORT_LIMIT} spells, one per line.`,
     };
   }
@@ -247,6 +247,7 @@ function SpellCard({
   schools: string[];
 }) {
   const stats = [
+    ["Prerequisite", spell.prerequisite],
     ["Requirement", spell.requirement],
     ["Casting time", spell.castingTime],
     ["Range", spell.range],
@@ -367,6 +368,7 @@ function SpellFields({
       <div className="grid gap-3 sm:grid-cols-2">
         {(
           [
+            ["prerequisite", "Prerequisite", 160, spell?.prerequisite],
             ["requirement", "Requirement", 120, spell?.requirement],
             ["castingTime", "Casting time", 60, spell?.castingTime],
             ["range", "Range", 60, spell?.range],
@@ -396,7 +398,7 @@ function SpellFields({
           id={id("description")}
           name="description"
           rows={4}
-          maxLength={4000}
+          maxLength={10000}
           defaultValue={spell?.description}
           className="w-full rounded-md border border-border bg-surface2 p-2 text-base text-text"
         />
@@ -405,10 +407,24 @@ function SpellFields({
   );
 }
 
-function GmTools({ schools }: { schools: string[] }) {
+function GmTools({ schools, spellCount }: { schools: string[]; spellCount: number }) {
   return (
     <div className="mt-10 flex flex-col gap-4">
-      <h2 className="font-serif text-lg font-bold text-text">Fill in the library</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-serif text-lg font-bold text-text">Fill in the library</h2>
+        {spellCount > 0 ? (
+          // A plain link: the browser downloads the CSV the route returns.
+          <a
+            href="/spells/export"
+            className="flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm text-text hover:border-primary hover:text-primary"
+          >
+            <Icon name="arrow-right" size={13} />
+            Export CSV
+          </a>
+        ) : null}
+      </div>
+
+      <SpellImporter />
 
       <form
         action={addMagicSchoolAction}
@@ -455,7 +471,7 @@ function GmTools({ schools }: { schools: string[] }) {
         action={importLibrarySpellsAction}
         className="flex flex-col gap-3 rounded-md border border-border bg-surface p-4"
       >
-        <h3 className="text-base font-bold text-text">Import many spells</h3>
+        <h3 className="text-base font-bold text-text">Paste many spells</h3>
         <p className="text-sm text-muted">
           One spell per line, fields separated by <code className="font-mono">|</code>. Only the name
           is required; rank defaults to 1, and 0 is a magic trick. Leave the school empty for general

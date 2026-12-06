@@ -1181,6 +1181,31 @@ export const fixtureRepository: ArcaRepository = {
     store().spells[index] = { ...input };
   },
 
+  async importLibrary(principal, input) {
+    assertCanManageSpells(principal);
+    const key = (s: { name: string; school: string }) =>
+      `${s.school.trim().toLowerCase()}::${s.name.trim().toLowerCase()}`;
+    const known = new Set([...store().schools, ...BUILT_IN_SCHOOLS].map((s) => s.toLowerCase()));
+    const newSchools = [...new Set(input.schools.map((s) => s.trim()))].filter(
+      (s) => s !== "" && !known.has(s.toLowerCase()),
+    );
+    store().schools.push(...newSchools);
+
+    let added = 0;
+    let updated = 0;
+    for (const spell of input.spells) {
+      const index = store().spells.findIndex((s) => key(s) === key(spell));
+      if (index >= 0) {
+        store().spells[index] = { ...spell, id: store().spells[index]!.id };
+        updated++;
+      } else {
+        store().spells.push({ ...spell, id: randomUUID() });
+        added++;
+      }
+    }
+    return { added, updated, schoolsAdded: newSchools.length };
+  },
+
   async deleteLibrarySpell(principal, spellId) {
     assertCanManageSpells(principal);
     const before = store().spells.length;

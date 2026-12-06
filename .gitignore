@@ -29,3 +29,7 @@ drizzle/meta/_journal.lock
 
 # Built Symbiote downloads (npm run symbiote:pack)
 /dist/
+
+# Rulebooks and other PDFs stay off GitHub: spell import reads them in the
+# browser and never needs one in the repository.
+*.pdf
