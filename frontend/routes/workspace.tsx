@@ -10,6 +10,7 @@ import { ContainerEditorDialog } from "@frontend/components/organisms/ContainerE
 import { DetailPanel } from "@frontend/components/organisms/DetailPanel";
 import { CenteredDialog } from "@frontend/components/molecules/CenteredDialog";
 import { ShareDialog } from "@frontend/components/organisms/ShareDialog";
+import { SheetTabs } from "@frontend/components/organisms/SheetTabs";
 import { WorkspaceShell } from "@frontend/components/organisms/WorkspaceShell";
 import {
   OptimisticItemsProvider,
@@ -310,6 +311,19 @@ export default async function WorkspacePage({
         party={party}
       >
           <div className="shrink-0 border-b border-border bg-bg px-3 pt-3 md:px-4 md:pt-4">
+            {/* A character container IS a character, so its pack is one tab of
+                their sheet. The extra offset lines the bar up with the sheet
+                page's wider margin: it must not move when you change tab. */}
+            {container.type === "character" ? (
+              <div className="mb-4 md:ml-4 md:mt-4">
+                <SheetTabs
+                  sheetHref={sheetPath(container)}
+                  inventoryHref={here}
+                  active="inventory"
+                  railCollapsed={railCollapsed}
+                />
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <ContainerDot type={container.type} />
@@ -326,19 +340,6 @@ export default async function WorkspacePage({
               </div>
 
               <div className="flex items-center gap-2">
-                {/* The sheet was reachable only by typing its URL until now.
-                    A character container IS a character, so the way to its
-                    sheet belongs beside the container's own name. */}
-                {container.type === "character" ? (
-                  <ButtonLink
-                    href={sheetPath(container)}
-                    size="sm"
-                    icon="users"
-                  >
-                    Character sheet
-                  </ButtonLink>
-                ) : null}
-
                 {/* The catalogue door — SCOPE.md S3. Placed before "Add item"
                     because taking a rope the campaign has already defined is
                     the commoner act, and typing one in from scratch is the

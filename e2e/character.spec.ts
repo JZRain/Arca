@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Browser } from "@playwright/test";
 
-import { KOVA_CONTAINER_ID } from "../backend/db/seed-data";
+import { KOVA_CONTAINER_ID, PARTY_WAGON_ID } from "../backend/db/seed-data";
 
 /**
  * The character sheet — SCOPE.md S1.
@@ -55,7 +55,10 @@ async function signInAs(browser: Browser, displayName: string): Promise<Page> {
  */
 async function openSheet(page: Page, containerId: string): Promise<void> {
   await page.goto(`/c/${containerId}`);
-  await page.getByRole("link", { name: /character sheet/i }).first().click();
+  await page
+    .getByRole("navigation", { name: "Character sheet sections" })
+    .getByRole("link", { name: "Sheet", exact: true })
+    .click();
   await page.waitForURL(/\/character\//);
 }
 
@@ -664,8 +667,23 @@ test.describe("skills, advancement and abilities", () => {
     await kova.waitForURL(/tab=abilities/);
     await expect(kova.getByRole("heading", { name: /heroic abilities/i })).toBeVisible();
     await expect(kova.getByRole("heading", { name: "Skills", exact: true })).toHaveCount(0);
+    // Inventory is a tab like the rest: the bar stays, in the same place, with
+    // Inventory current, and leads straight back to any other section.
+    const before = await tabs.boundingBox();
     await tabs.getByRole("link", { name: "Inventory" }).click();
     await kova.waitForURL(/\/c\/kova/);
+    await expect(tabs.getByRole("link", { name: "Inventory" })).toHaveAttribute("aria-current", "page");
+    await expect(tabs.getByRole("link")).toHaveCount(5);
+    const after = await tabs.boundingBox();
+    expect(Math.abs(after!.x - before!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
+    await tabs.getByRole("link", { name: "Spells" }).click();
+    await kova.waitForURL(/\/character\/kova.*tab=spells/);
+
+    // Only characters have a sheet, so only their containers have the tabs.
+    await kova.goto(`/c/${PARTY_WAGON_ID}`);
+    await expect(kova.getByRole("heading", { name: "Party Wagon" })).toBeVisible();
+    await expect(tabs).toHaveCount(0);
     await kova.context().close();
   });
 });

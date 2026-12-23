@@ -5,11 +5,8 @@ import { notFound, redirect } from "next/navigation";
 import { RollButton } from "@frontend/components/atoms/RollButton";
 import { Chip } from "@frontend/components/atoms/Chip";
 import { WeightMeter } from "@frontend/components/molecules/WeightMeter";
-import {
-  CharacterSheet,
-  type SheetTab,
-} from "@frontend/components/organisms/CharacterSheet";
-import { Icon, type IconName } from "@frontend/components/atoms/Icon";
+import { CharacterSheet } from "@frontend/components/organisms/CharacterSheet";
+import { SheetTabs, sheetTabFrom } from "@frontend/components/organisms/SheetTabs";
 import { WorkspaceShell } from "@frontend/components/organisms/WorkspaceShell";
 import { repository } from "@backend/db";
 import { currentRef, resolveContainerId } from "@backend/lib/container-ref";
@@ -142,7 +139,7 @@ export default async function CharacterSheetPage({
   ]);
   const here = `/character/${currentAddress}`;
   const railCollapsed = sp.rail === "0";
-  const tab: SheetTab = SHEET_TABS.some((t) => t.key === sp.tab) ? (sp.tab as SheetTab) : "sheet";
+  const tab = sheetTabFrom(sp.tab);
   const writable = containers.find((c) => canWrite(principal, c));
   const shell = {
     principal,
@@ -189,7 +186,12 @@ export default async function CharacterSheetPage({
               under. */}
           <h1 className="sr-only">Character sheet: {character.name}</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <SheetTabs here={here} inventoryPath={inventoryPath} tab={tab} rail={railCollapsed} />
+            <SheetTabs
+              sheetHref={here}
+              inventoryHref={inventoryPath}
+              active={tab}
+              railCollapsed={railCollapsed}
+            />
             {!editable ? (
               <Chip tone="neutral">
                 {sheetOnly ? "Party member · read only" : "Read only"}
@@ -582,68 +584,5 @@ function Money({ purse, coins }: { purse: Purse; coins: number }) {
         </p>
       )}
     </div>
-  );
-}
-
-const SHEET_TABS: { key: SheetTab; label: string; icon: IconName }[] = [
-  { key: "sheet", label: "Sheet", icon: "users" },
-  { key: "abilities", label: "Abilities", icon: "arrow-up" },
-  { key: "spells", label: "Spells", icon: "eye" },
-  { key: "dice", label: "Dice", icon: "d20" },
-];
-
-/**
- * The sheet's tabs: Inventory (this character's container), then the sheet's
- * own sections. Links, not client state, so a tab is an address — "open my
- * spells" is a bookmark — and each loads only what it shows.
- */
-function SheetTabs({
-  here,
-  inventoryPath,
-  tab,
-  rail,
-}: {
-  here: string;
-  /** Null when viewing a party member's sheet: their pack is not shown. */
-  inventoryPath: string | null;
-  tab: SheetTab;
-  rail: boolean;
-}) {
-  const href = (key: SheetTab) => {
-    const p = new URLSearchParams();
-    if (key !== "sheet") p.set("tab", key);
-    if (rail) p.set("rail", "0");
-    const qs = p.toString();
-    return qs ? `${here}?${qs}` : here;
-  };
-  const base =
-    "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm font-medium";
-  return (
-    <nav aria-label="Character sheet sections" className="flex flex-wrap gap-1">
-      {inventoryPath ? (
-        <Link href={inventoryPath} className={`${base} border-border bg-surface text-text hover:bg-surface2`}>
-          <Icon name="pack" size={14} />
-          Inventory
-        </Link>
-      ) : null}
-      {SHEET_TABS.map((t) => {
-        const active = t.key === tab;
-        return (
-          <Link
-            key={t.key}
-            href={href(t.key)}
-            aria-current={active ? "page" : undefined}
-            className={`${base} ${
-              active
-                ? "border-primary bg-primary text-invert"
-                : "border-border bg-surface text-text hover:bg-surface2"
-            }`}
-          >
-            <Icon name={t.icon} size={14} />
-            {t.label}
-          </Link>
-        );
-      })}
-    </nav>
   );
 }

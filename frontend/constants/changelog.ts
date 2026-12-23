@@ -18,6 +18,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: "2026-12-23-inventory-tab",
+    date: "2026-12-23",
+    title: "Inventory is a tab on the character sheet",
+    changes: [
+      "Inventory, Sheet, Abilities, Spells and Dice stay in one row wherever you are on a character.",
+    ],
+  },
+  {
     id: "2026-12-06-spell-import",
     date: "2026-12-06",
     title: "Import spells from a PDF or CSV",
